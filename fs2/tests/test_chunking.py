@@ -36,7 +36,7 @@ class TestDuplicateFilename:
     outputs = {
         output_key: torch.ones([3, 500, 80], device="cpu"),
         "duration_prediction": torch.ones([3, 7], device="cpu"),
-        "tgt_lens": [490, 490, 490],
+        "tgt_lens": torch.IntTensor([490, 490, 490]),
     }
     batch1 = {
         # Pre-slugified, as load_data_from_filelist would produce when no
@@ -123,7 +123,7 @@ class ChunkingTestBase:
     outputs = {
         "output": torch.ones([2, 500, 80], device="cpu"),
         "duration_prediction": torch.ones([2, 5], device="cpu"),
-        "tgt_lens": [490, 490],
+        "tgt_lens": torch.IntTensor([490, 490]),
     }
     batch1 = {
         "basename": ["one", "two"],

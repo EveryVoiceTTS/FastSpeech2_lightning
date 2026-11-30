@@ -28,10 +28,7 @@ class WritingTestBase:
     outputs = {
         output_key: torch.ones([2, 500, 80], device="cpu"),
         "duration_prediction": torch.ones([2, 7], device="cpu"),
-        "tgt_lens": [
-            90,
-            490,
-        ],
+        "tgt_lens": torch.IntTensor([90, 490]),
     }
     batch = {
         # "spk2_utt002" deliberately does not match slugify(raw_text) below, so
