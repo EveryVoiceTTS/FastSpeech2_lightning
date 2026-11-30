@@ -104,3 +104,5 @@ formatting conventions, and our Git hooks.
 ## Acknowledgements
 
 This project is only possible because of the many open source implementations available. This repo draws heavily from, and is grateful to the work of [Chung-Ming Chien](https://github.com/ming024/FastSpeech2), [Christoph Minixhofer](https://github.com/MiniXC/LightningFastSpeech2), [Keon Lee](https://github.com/keonlee9420/Comprehensive-Transformer-TTS), and the [Nvidia FastPitch Implementation](https://github.com/NVIDIA/DeepLearningExamples/tree/master/PyTorch/SpeechSynthesis/FastPitch). Please cite their work and star their repositories.
+
+The Conformer encoder and decoder in `fs2/conformer.py` are adapted from [torchaudio's Conformer](https://github.com/pytorch/audio/blob/main/src/torchaudio/models/conformer.py), Copyright (c) 2017 Facebook Inc. (Soumith Chintala), distributed under the BSD 2-Clause License (see [LICENSE](LICENSE)).

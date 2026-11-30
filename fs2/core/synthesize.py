@@ -258,7 +258,6 @@ def prepare_data(
     model: "FastSpeech2",
     text_representation: DatasetTextRepresentation,
     duration_control: float,
-    style_reference: Path | None,
     split_text: bool | None = None,
     desired_length: int | None = None,
     max_length: int | None = None,
@@ -331,38 +330,9 @@ def prepare_data(
         multi=model.config.model.multispeaker,
     )
 
-    # We only allow a single style reference right now, so it's fine to load it once here.
-    if style_reference:
-        from everyvoice.utils.heavy import get_spectral_transform
-
-        spectral_transform = get_spectral_transform(
-            model.config.preprocessing.audio.spec_type,
-            model.config.preprocessing.audio.n_fft,
-            model.config.preprocessing.audio.fft_window_size,
-            model.config.preprocessing.audio.fft_hop_size,
-            f_min=model.config.preprocessing.audio.f_min,
-            f_max=model.config.preprocessing.audio.f_max,
-            sample_rate=model.config.preprocessing.audio.output_sampling_rate,
-            n_mels=model.config.preprocessing.audio.n_mels,
-        )
-        import torchaudio
-
-        style_reference_audio, style_reference_sr = torchaudio.load(
-            str(style_reference)
-        )
-        if style_reference_sr != model.config.preprocessing.audio.input_sampling_rate:
-            style_reference_audio = torchaudio.functional.resample(
-                style_reference_audio,
-                style_reference_sr,
-                model.config.preprocessing.audio.input_sampling_rate,
-            )
-        style_reference_spec = spectral_transform(style_reference_audio)
     # Add duration_control
     for item in data:
         item["duration_control"] = duration_control
-        # Add style reference
-        if style_reference:
-            item["mel_style_reference"] = style_reference_spec
 
     return data
 
@@ -414,7 +384,6 @@ def make_synthesis_dataloader(
     data: list[dict[str, Any]],
     *,
     teacher_forcing: bool = False,
-    style_reference: bool = False,
     batch_size: int = 4,
     num_workers: int = 0,
 ) -> "DataLoader":
@@ -437,7 +406,6 @@ def make_synthesis_dataloader(
         model.speaker2id,
         teacher_forcing=teacher_forcing,
         inference=True,
-        style_reference=style_reference,
     )
     return DataLoader(
         dataset,
@@ -459,7 +427,6 @@ def text_to_spec_synthesis(
     device: "torch.device",
     *,
     teacher_forcing: bool = False,
-    style_reference: bool = False,
     batch_size: int = 4,
     num_workers: int = 0,
 ) -> Iterator["SynthesisBatch"]:
@@ -473,8 +440,7 @@ def text_to_spec_synthesis(
         model: the text-to-spec model; it gets moved to device and set to eval mode
         data: the utterances to synthesize, as produced by prepare_data()
         device: the device to run on
-        teacher_forcing, style_reference, batch_size, num_workers:
-            see make_synthesis_dataloader()
+        teacher_forcing, batch_size, num_workers: see make_synthesis_dataloader()
 
     Yields: a SynthesisBatch of spectrograms for each batch, with the tensors left
         on device. Batches come in the order of data, which
@@ -492,7 +458,6 @@ def text_to_spec_synthesis(
         model,
         data,
         teacher_forcing=teacher_forcing,
-        style_reference=style_reference,
         batch_size=batch_size,
         num_workers=num_workers,
     )
@@ -749,7 +714,6 @@ def write_utterances(
 def synthesize_helper(
     model: "FastSpeech2",
     texts: Optional[list[str]],
-    style_reference: Path | None,
     language: Optional[str],
     speaker: Optional[str],
     duration_control: Optional[float],
@@ -801,7 +765,6 @@ def synthesize_helper(
             filelist=filelist,
             model=model,
             text_representation=text_representation,
-            style_reference=style_reference,
         )
     else:
         data = filelist_data
@@ -877,7 +840,6 @@ def synthesize_helper(
                 data,
                 device,
                 teacher_forcing=teacher_forcing,
-                style_reference=style_reference is not None,
                 batch_size=batch_size,
                 num_workers=num_workers,
             ),

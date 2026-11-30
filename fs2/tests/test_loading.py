@@ -6,18 +6,19 @@ from everyvoice.config.shared_types import ContactInformation
 from everyvoice.config.text_config import Symbols, TextConfig
 from everyvoice.config.type_definitions import DatasetTextRepresentation
 from everyvoice.tests.model_stubs import STUBBED_MODEL_GLOBAL_STEP
-from everyvoice.tests.stubs import TEST_CONTACT, capture_logs
+from everyvoice.tests.stubs import CONFIG_DIR, TEST_CONTACT, capture_logs
 from everyvoice.text.lookups import LookupTable
 from everyvoice.text.utils import get_symbols_from_checkpoint_symbol_dict, symbol_sorter
 from pytest import raises
 from pytorch_lightning import Trainer
 
-from ..config import FastSpeech2Config
+from ..config import LATEST_VERSION, FastSpeech2Config
 from ..core.synthesize import (
     combine_filelist_data,
     load_data_from_filelist,
     load_model,
 )
+from ..dataset import FastSpeech2DataModule
 from ..model import FastSpeech2
 from ..type_definitions_heavy import Stats, StatsInfo
 
@@ -292,6 +293,37 @@ class TestLoadingModel:
         assert torch.equal(new_weights[a_index], old_weights[0])
         assert torch.equal(new_weights[b_index], torch.zeros(embedding_dim))
 
+    def test_load_checkpoint_from_before_1_4(self):
+        """
+        Checkpoints from before version 1.4 may have the GST module disabled
+        in their config, but not enabled.
+        """
+        import torch
+        from pytorch_lightning import Trainer
+
+        with tempfile.TemporaryDirectory() as tmpdir_str:
+            model = self._basic_fs2_model()
+            trainer = Trainer(default_root_dir=tmpdir_str, logger=False)
+            trainer.strategy.connect(model)
+            ckpt_fn = tmpdir_str + "/checkpoint.ckpt"
+            trainer.save_checkpoint(ckpt_fn)
+            m = torch.load(ckpt_fn, weights_only=True)
+            m["model_info"]["version"] = "1.3"
+            config = m["hyper_parameters"]["config"]
+            config["VERSION"] = "1.1"
+            config["model"]["use_global_style_token_module"] = False
+            torch.save(m, ckpt_fn)
+
+            loaded = FastSpeech2.load_from_checkpoint(ckpt_fn)
+            assert loaded.config.VERSION == "1.2"
+            for key, value in model.state_dict().items():
+                assert torch.equal(loaded.state_dict()[key], value), key
+
+            config["model"]["use_global_style_token_module"] = True
+            torch.save(m, ckpt_fn)
+            with raises(TypeError, match=r"removed in EveryVoice 0.6.0"):
+                FastSpeech2.load_from_checkpoint(ckpt_fn)
+
 
 class TestLoadingConfig:
     """Test loading configurations"""
@@ -301,7 +333,8 @@ class TestLoadingConfig:
 
     def test_config_versionless(self):
         """
-        Validate that we can load a config that doesn't have a `VERSION` as a version 1.0 config.
+        Validate that we can load a config that doesn't have a `VERSION`, and
+        that it is upgraded to the latest version.
         """
 
         arguments = FastSpeech2Config.load_config_from_path(
@@ -311,7 +344,7 @@ class TestLoadingConfig:
 
         assert "VERSION" not in arguments
         c = FastSpeech2Config(**arguments)
-        assert c.VERSION == "1.0"
+        assert c.VERSION == LATEST_VERSION
 
     def test_config_newer_version(self):
         """
@@ -330,6 +363,22 @@ class TestLoadingConfig:
         ):
             FastSpeech2Config(**reference.model_dump())
 
+    def test_config_upgrade_to_1_2(self):
+        """
+        Configs from before 1.2 may disable the removed GST module, but not
+        enable it.
+        """
+        arguments = FastSpeech2Config.load_config_from_path(
+            self.config_dir / f"{TEXT_TO_SPEC_CONFIG_FILENAME_PREFIX}.yaml"
+        ).model_dump()
+        arguments["VERSION"] = "1.1"
+        arguments["model"]["use_global_style_token_module"] = False
+        c = FastSpeech2Config(**arguments)
+        assert c.VERSION == "1.2"
+        arguments["model"]["use_global_style_token_module"] = True
+        with raises(ValueError, match=r"removed in EveryVoice 0.6.0"):
+            FastSpeech2Config(**arguments)
+
 
 class StubModelWithConfigOnly:
     def __init__(self):
@@ -344,7 +393,6 @@ class StubModelWithConfigOnly:
 
 
 class TestLoadingData:
-
     def write_and_load(self, file_contents: str):
         with tempfile.TemporaryDirectory() as tmpdir:
             data_file = Path(tmpdir) / "data_file"
@@ -437,3 +485,16 @@ class TestGlobalStepAtLoad:
         assert str(STUBBED_MODEL_GLOBAL_STEP) not in repr(
             checkpoint["hyper_parameters"]
         )
+
+
+class TestDataModuleOutputDirs:
+    """Training must not create a synthesis output directory in the current directory"""
+
+    def test_training_creates_no_directory(self, tmp_path, monkeypatch):
+        # A config with real filelists, which the data module loads
+        config = FastSpeech2Config.load_config_from_path(
+            CONFIG_DIR / f"{TEXT_TO_SPEC_CONFIG_FILENAME_PREFIX}.yaml"
+        )
+        monkeypatch.chdir(tmp_path)
+        FastSpeech2DataModule(config)
+        assert list(tmp_path.iterdir()) == []
