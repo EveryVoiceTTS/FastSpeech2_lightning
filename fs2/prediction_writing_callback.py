@@ -697,8 +697,12 @@ class PredictionWritingWavCallback(PredictionWritingCallbackBase):
                 f"{self.output_key} does not exist in the output of your model"
             )
 
+        # tgt_lens, so the padding doesn't change the end of shorter utterances
         wavs, sr = synthesize_data(
-            output_value.transpose(1, 2), self.vocoder_model, self.vocoder_config
+            output_value.transpose(1, 2),
+            self.vocoder_model,
+            self.vocoder_config,
+            outputs["tgt_lens"],
         )
 
         # wavs: [B (batch_size), C (channels), T (samples)]
