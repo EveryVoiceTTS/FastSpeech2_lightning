@@ -231,10 +231,15 @@ class TestApiTextToSpec:
     def test_no_texts(self, api_model):
         assert list(api.text_to_spec(api_model, [])) == []
 
+    @pytest.mark.parametrize("split_text", [True, False])
     @pytest.mark.parametrize("blank", ["", "   "])
-    def test_blank_texts_are_rejected(self, api_model, blank):
-        with pytest.raises(ValueError, match=r"indices \[1\] are empty or blank"):
-            next(api.text_to_spec(api_model, [SHORT_TEXT, blank, "another one"]))
+    def test_blank_texts_are_skipped(self, api_model, blank, split_text):
+        texts = [SHORT_TEXT, blank, "another one"]
+        batches = api.text_to_spec(api_model, texts, split_text=split_text)
+        assert [u.index for u in api.unbatch(batches)] == [0, 2]
+
+    def test_only_blank_texts(self, api_model):
+        assert list(api.text_to_spec(api_model, ["", "  "])) == []
 
     @pytest.mark.parametrize("split_text, n_chunks", [(True, 3), (False, 1), (None, 1)])
     def test_split_text(self, api_model, split_text, n_chunks):

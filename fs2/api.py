@@ -195,11 +195,9 @@ def text_to_spec(
         num_workers (int): number of worker processes to prepare the data; 0 means
             prepare it in the main process
 
-    Yields: a SynthesisBatch for each batch of up to batch_size chunks.
-
-    Raises:
-        ValueError: if a text is empty or only whitespace, since there is nothing
-            to synthesize; checked before any synthesis starts.
+    Yields: a SynthesisBatch for each batch of up to batch_size chunks. Empty or
+        blank texts are skipped, with a log message giving their index: no
+        Utterance from unbatch() will have that index.
     """
     from .core.synthesize import (
         check_text_representation,
@@ -211,12 +209,6 @@ def text_to_spec(
         texts = [texts]
     if not texts:
         return
-    blank = [index for index, text in enumerate(texts) if not text.strip()]
-    if blank:
-        raise ValueError(
-            f"The texts at indices {blank} are empty or blank: "
-            "there is nothing to synthesize."
-        )
 
     text_representation = DatasetTextRepresentation(text_representation)
     check_text_representation(model, text_representation)
@@ -295,7 +287,8 @@ def combine_chunks(utterances: Iterable[Utterance]) -> Iterator[Utterance]:
     Args:
         utterances: as yielded by unbatch()
 
-    Yields: one Utterance per input text, in the order of the texts.
+    Yields: one Utterance per input text, in the order of the texts, except for
+        empty or blank texts, which text_to_spec() skips.
 
     Raises:
         ValueError: if a text's chunks are missing, out of order, or interleaved

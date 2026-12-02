@@ -23,6 +23,7 @@ from ..cli.check_data import check_data_command
 from ..cli.check_data_heavy import check_data_from_filelist
 from ..cli.cli import app
 from ..config import FastSpeech2Config
+from ..core import synthesize as core_synthesize
 from ..core.synthesize import get_text_split_params
 from ..core.synthesize import prepare_data as prepare_synthesize_data
 from ..core.synthesize import validate_data_keys_with_model_keys
@@ -254,6 +255,117 @@ class TestPrepareSynthesizeData:
         assert len(data) == 1
         assert data[0]["characters"] == a + " " + b
         assert data[0]["is_last_input_chunk"]
+
+    @pytest.mark.parametrize("split_text", [True, False])
+    @pytest.mark.parametrize("source", ["texts", "psv", "plain"])
+    @pytest.mark.parametrize("blank", ["", "   "])
+    def test_blank_texts_are_skipped(self, split_text, source, blank, tmp_path):
+        """Blank texts are skipped and logged, whether texts are split or not"""
+        texts = ["hello there", blank, "bye now"]
+        filelist = None
+        where = "text 1"
+        if source == "psv":
+            filelist = tmp_path / "filelist.psv"
+            filelist.write_text(
+                "basename|characters|language|speaker\n"
+                + "".join(f"utt{i}|{text}|foo|bar\n" for i, text in enumerate(texts)),
+                encoding="utf8",
+            )
+            where = f"text 1 of {filelist}"
+        elif source == "plain":
+            filelist = tmp_path / "filelist.txt"
+            filelist.write_text("".join(t + "\n" for t in texts), encoding="utf8")
+            where = f"text 1 of {filelist} (line 2)"
+        with mock.patch.object(core_synthesize, "logger") as mock_logger:
+            data = prepare_synthesize_data(
+                texts=None if filelist else texts,
+                language="foo",
+                speaker="bar",
+                duration_control=1.0,
+                filelist=filelist,
+                model=MockModelForPrepare(),
+                text_representation=DatasetTextRepresentation.characters,
+                split_text=split_text,
+            )
+        assert [(d["index"], d["characters"]) for d in data] == [
+            (0, "hello there"),
+            (2, "bye now"),
+        ]
+        assert all(d["is_last_input_chunk"] for d in data)
+        mock_logger.info.assert_any_call(f"Skipping {where}: it is empty or blank.")
+
+    @pytest.mark.parametrize("split_text", [True, False])
+    def test_punctuation_only_texts_are_kept(self, split_text):
+        """chunk_text() leaves out chunks of only punctuation, but a text of only
+        punctuation is still synthesized, as when it isn't split"""
+        data = prepare_synthesize_data(
+            texts=["hello there", " ... ", "bye now. ..... Again"],
+            language="foo",
+            speaker="bar",
+            duration_control=1.0,
+            filelist=None,
+            model=MockModelForPrepare(),
+            text_representation=DatasetTextRepresentation.characters,
+            split_text=split_text,
+            desired_length=5,
+            max_length=50,
+        )
+        texts = [(d["index"], d["characters"]) for d in data]
+        if split_text:
+            # Within a longer text, the "....." chunk is still left out
+            assert texts == [
+                (0, "hello there"),
+                (1, "..."),
+                (2, "bye now."),
+                (2, "Again"),
+            ]
+        else:
+            assert texts == [
+                (0, "hello there"),
+                (1, " ... "),
+                (2, "bye now. ..... Again"),
+            ]
+
+    def test_long_punctuation_only_text_is_chunked(self):
+        """Even when chunk_text() leaves it nothing, a long text is chunked,
+        to bound the memory synthesis needs"""
+        text = "." * 10_000
+        data = prepare_synthesize_data(
+            texts=[text],
+            language="foo",
+            speaker="bar",
+            duration_control=1.0,
+            filelist=None,
+            model=MockModelForPrepare(),
+            text_representation=DatasetTextRepresentation.characters,
+            split_text=True,
+            desired_length=100,
+            max_length=200,
+        )
+        chunks = [d["characters"] for d in data]
+        assert len(chunks) == 50
+        assert all(len(chunk) == 200 for chunk in chunks)
+        assert "".join(chunks) == text
+        assert [d["chunk_index"] for d in data] == list(range(50))
+        assert [d["is_last_input_chunk"] for d in data] == [False] * 49 + [True]
+
+    def test_all_blank_psv_filelist(self, tmp_path):
+        """A PSV filelist whose rows are all blank is not read as plain text,
+        which would synthesize its header line"""
+        filelist = tmp_path / "filelist.psv"
+        filelist.write_text(
+            "basename|characters|language|speaker\nutt0||foo|bar\n", encoding="utf8"
+        )
+        data = prepare_synthesize_data(
+            texts=None,
+            language="foo",
+            speaker="bar",
+            duration_control=1.0,
+            filelist=filelist,
+            model=MockModelForPrepare(),
+            text_representation=DatasetTextRepresentation.characters,
+        )
+        assert data == []
 
     def test_get_text_split_params(self):
         """
