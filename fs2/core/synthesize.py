@@ -134,6 +134,37 @@ def get_text_split_params(
     )
 
 
+def split_into_chunks(
+    text: str,
+    split_text: bool,
+    split_params: tuple[int, int, str, str],
+    where: str,
+) -> list[str]:
+    """Chunk text if split_text is set.
+
+    An empty or blank text gives no chunks, whether it is split or not, so it is
+    skipped, and logged with where, which says how to find it in the input.
+    Any other text gives at least one chunk: chunk_text() leaves out chunks of
+    only punctuation, so if that leaves nothing, the text is still synthesized,
+    as when it isn't split, in chunks of at most max_length characters, so that
+    a long run of punctuation can't make a huge chunk.
+    """
+    if not text.strip():
+        logger.info(f"Skipping {where}: it is empty or blank.")
+        return []
+    if not split_text:
+        return [text]
+    chunks = chunk_text(text, *split_params)
+    if not chunks:
+        text = text.strip()
+        _desired_length, max_length, _strong, _weak = split_params
+        chunks = [
+            text[start : start + max_length]
+            for start in range(0, len(text), max_length)
+        ]
+    return chunks
+
+
 def load_data_from_filelist(
     filelist: Path,
     model: "FastSpeech2",
@@ -149,7 +180,8 @@ def load_data_from_filelist(
     """Load and chunk the utterances in filelist.
 
     Each chunk gets "index" (the row or line number in filelist, counting from 0)
-    and "chunk_index" (its position within that text).
+    and "chunk_index" (its position within that text). Empty or blank texts are
+    skipped, and logged.
     See get_text_split_params() for split_text, desired_length and max_length.
     """
     if default_language is None:
@@ -168,10 +200,16 @@ def load_data_from_filelist(
 
     try:
         data = []
+        n_rows = 0
         for index, d in enumerate(model.config.training.filelist_loader(filelist)):
+            n_rows += 1
             # Chunk longer texts, for better longform audio synthesis
-            line = d[text_representation.value]
-            chunks = chunk_text(line, *split_params) if split_text else [line]
+            chunks = split_into_chunks(
+                d[text_representation.value] or "",
+                split_text,
+                split_params,
+                f"text {index} of {filelist}",
+            )
             for i, chunk in enumerate(chunks):
                 data.append(
                     {
@@ -188,11 +226,13 @@ def load_data_from_filelist(
                     }
                 )
 
-            print(f"Processing text: {chunks}", file=sys.stderr)
+            if chunks:
+                print(f"Processing text: {chunks}", file=sys.stderr)
 
-        if not data:
-            # If there is no data, it means we had a one-line input file. Raise KeyError
-            # so we enter the except block below and read it as a plain text file.
+        if not n_rows:
+            # If there are no rows, it means we had a one-line input file. Raise
+            # KeyError so we enter the except block below and read it as a plain
+            # text file. (Rows that are all blank are not a reason to do so.)
             raise KeyError
     except KeyError:
         # TODO: Errors should have better formatting:
@@ -215,7 +255,12 @@ def load_data_from_filelist(
         with open(filelist, encoding="utf8") as file:
             for index, line in enumerate(file):
                 # Chunk longer texts, for better longform audio synthesis
-                chunks = chunk_text(line, *split_params) if split_text else [line]
+                chunks = split_into_chunks(
+                    line,
+                    split_text,
+                    split_params,
+                    f"text {index} of {filelist} (line {index + 1})",
+                )
                 for i, chunk in enumerate(chunks):
                     data.append(
                         {
@@ -228,7 +273,8 @@ def load_data_from_filelist(
                             "chunk_index": i,
                         }
                     )
-                print(f"Processing text: {chunks}", file=sys.stderr)
+                if chunks:
+                    print(f"Processing text: {chunks}", file=sys.stderr)
     return data
 
 
@@ -266,6 +312,7 @@ def prepare_data(
 
     Each item has "index", the position of its text in texts (or its row or line
     in filelist), and "chunk_index", its position among that text's chunks.
+    Empty or blank texts are skipped, and logged: no item has their index.
     See get_text_split_params() for split_text, desired_length and max_length.
     """
     data: list[dict[str, Any]]
@@ -288,7 +335,7 @@ def prepare_data(
         data = []
         for index, text in enumerate(texts):
             # Chunk longer texts, for better longform audio synthesis
-            chunks = chunk_text(text, *split_params) if split_text else [text]
+            chunks = split_into_chunks(text, split_text, split_params, f"text {index}")
             for i, chunk in enumerate(chunks):
                 data.append(
                     {
@@ -303,7 +350,8 @@ def prepare_data(
                         "chunk_index": i,
                     }
                 )
-            print(f"Processing text: {chunks}", file=sys.stderr)
+            if chunks:
+                print(f"Processing text: {chunks}", file=sys.stderr)
     else:
         assert isinstance(filelist, Path)
         data = load_data_from_filelist(
