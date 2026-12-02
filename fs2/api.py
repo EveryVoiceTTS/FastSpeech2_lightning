@@ -25,8 +25,8 @@ vocoder_path = "logs_and_checkpoints/VocoderExperiment/base/checkpoints/last.ckp
 vocoder = hfgl_api.load_model(vocoder_path)
 
 # synthesize via the single-function wrapper
-texts = ["utterance 1", "utturance 2"]
-api.synthesize_to_files(model, texts, "output_dir", ["wav"], vocoder=vocoder, )
+texts = ["utterance 1", "utterance 2"]
+api.synthesize_to_files(model, texts, "output_dir", ["wav"], vocoder=vocoder)
 
 # synthesize step by step (lets you control what you want)
 # copy the body of synthesize_to_files and adjust it to your needs
@@ -186,8 +186,10 @@ def text_to_spec(
         text_representation: the representation of the utterances in texts
         split_text (bool|None): whether to split long texts into chunks; None means
             use the model's configuration (text.split_text)
-        desired_length, max_length (int|None): the desired and maximum chunk
-            lengths; None means use the lengths seen in the training data
+        desired_length (int|None): the desired chunk lengths; None means use the
+            average length seen in the training data
+        max_length (int|None): the maximum chunk lengths; None means use the
+            maximum length seen in the training data
         batch_size (int): how many chunks to process at once; there must be enough
             accelerator RAM to process a batch in parallel
         num_workers (int): number of worker processes to prepare the data; 0 means
@@ -304,6 +306,21 @@ def combine_chunks(utterances: Iterable[Utterance]) -> Iterator[Utterance]:
     yield from combine_utterance_chunks(utterances)
 
 
+def needs_wavs(output_types: Sequence[SynthesizeOutputFormats | str]) -> bool:
+    """Determine if any of the specified output_types require wavs and therefore vocoding"""
+    formats = [SynthesizeOutputFormats(t) for t in output_types]
+    return (
+        SynthesizeOutputFormats.wav in formats
+        or SynthesizeOutputFormats.readalong_html in formats
+    )
+
+
+def check_vocoder(vocoder) -> None:
+    """Raise ValueError if vocoder is None--call this after checking needs_wavs()"""
+    if vocoder is None:
+        raise ValueError("Writing wav or readalong-html files requires the vocoder.")
+
+
 def write_to_files(
     utterances: Iterable[Utterance],
     model: FastSpeech2,
@@ -341,11 +358,8 @@ def write_to_files(
     from .prediction_writers import UtteranceWriter, get_synthesis_output_writers
 
     formats = [SynthesizeOutputFormats(t) for t in output_types]
-    if vocoder is None and (
-        SynthesizeOutputFormats.wav in formats
-        or SynthesizeOutputFormats.readalong_html in formats
-    ):
-        raise ValueError("Writing wav or readalong-html files requires the vocoder.")
+    if needs_wavs(formats):
+        check_vocoder(vocoder)
     writers = get_synthesis_output_writers(
         output_types=formats,
         output_dir=Path(output_dir),
@@ -357,10 +371,16 @@ def write_to_files(
         simple_filenames=simple_filenames,
     )
     utterance_writers = [w for w in writers.values() if isinstance(w, UtteranceWriter)]
-    yield from write_utterances(utterances, utterance_writers)
-    # Only reached once utterances is exhausted, not if the iteration stops early
-    for writer in utterance_writers:
-        writer.finalize()
+
+    # create and return the generator here, so the error checking code above happens
+    # before iteration starts.
+    def generator() -> Iterator[Utterance]:
+        yield from write_utterances(utterances, utterance_writers)
+        # Only reached once utterances is exhausted, not if the iteration stops early
+        for writer in utterance_writers:
+            writer.finalize()
+
+    return generator()
 
 
 def synthesize_to_files(
@@ -390,10 +410,17 @@ def synthesize_to_files(
     """
     # Prepare the synthesis generators -- nothing actually happens yet here
     prediction_batches = text_to_spec(model, texts, **text_to_spec_args)
-    if vocoder is not None:
+    # Check if vocoding is necessary, and if so call spec_to_wav()
+    if needs_wavs(output_types):
+        check_vocoder(vocoder)
+        assert vocoder
         prediction_batches = spec_to_wav(prediction_batches, vocoder)
+    # Convert batches optimized for GPU performance into a stream of utterances.
+    # Removes padding in the process.
     utterances = unbatch(prediction_batches)
+    # text_to_spec chunks long utterances -- combine chunks back together
     utterances = combine_chunks(utterances)
+    # Create the files for the output_types specified
     written_utterances = write_to_files(
         utterances,
         model,
@@ -402,7 +429,7 @@ def synthesize_to_files(
         vocoder=vocoder,
         simple_filenames=simple_filenames,
     )
-    # The following loop actually causes the stack of generators above to do
-    # their work:
+    # The above code only creates generators, but does not run anything.
+    # Iterate through the generators to make it all actually happen.
     for _ in written_utterances:
         pass
