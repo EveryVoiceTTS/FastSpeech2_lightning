@@ -21,8 +21,8 @@ class SynthesisBatch:
             of each input token
         batch: the model's input batch, with the metadata needed downstream:
             "raw_text", "basename", "speaker", "language", "index",
-            "chunk_index", "is_last_input_chunk", and "src_lens", the number of
-            input tokens of each item
+            "chunk_index", "is_last_input_chunk", "space_after", and "src_lens",
+            the number of input tokens of each item
         output_key: the key of the spectrogram in outputs ("postnet_output", or
             "output" for models without a postnet)
         space_token: the model's token id for " ", which separates the chunks of
@@ -50,10 +50,10 @@ class Utterance:
     """One synthesized chunk of input text, without padding.
 
     Attributes:
-        index: which input text this is a chunk of (its position in the texts
-            given to api.text_to_spec)
+        index: which input text this is a chunk of (its position in the input)
         chunk_index: the position of this chunk within its input text
         is_last_chunk: whether this is the last chunk of its input text
+        space_after: whether the input text had whitespace after this chunk
         text: the text of this chunk
         basename, speaker, language: as used to synthesize this chunk
         spec: the spectrogram, [K (mel bands), T (frames)], the same layout as the
@@ -61,9 +61,7 @@ class Utterance:
         tokens: the input token ids, [N (tokens)]
         durations: the number of frames of each input token, [N (tokens)];
             durations.sum() == spec.size(-1)
-        space_token: the model's token id for " ": api.combine_chunks() puts it,
-            with a duration of 0, between the tokens of consecutive chunks, so
-            tokens match text
+        space_token: the model's token id for " "
         wav: the waveform, [C (channels), T (samples)], if api.spec_to_wav() was
             applied before api.unbatch(); None otherwise
         sample_rate: the sample rate of wav, or None
@@ -72,6 +70,7 @@ class Utterance:
     index: int
     chunk_index: int
     is_last_chunk: bool
+    space_after: bool
     text: str
     basename: str
     speaker: str

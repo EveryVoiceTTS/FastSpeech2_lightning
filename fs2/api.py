@@ -277,9 +277,11 @@ def combine_chunks(utterances: Iterable[Utterance]) -> Iterator[Utterance]:
 
     Each combined Utterance is yielded as soon as the last chunk of its text
     comes in. Its spec and wav (if the chunks have one) are its chunks'
-    concatenated; its text is its chunks' texts joined with single spaces, and
-    its tokens and durations are joined to match, with a space token lasting 0
-    frames between chunks. Texts that were not split pass through unchanged.
+    concatenated; its text is its chunks' texts joined back as in the input:
+    with a space where the input had whitespace between them.  Its tokens and
+    durations are joined to match, with a space token lasting 0 frames where the
+    text has a space between chunks.  Texts that were not split pass through
+    unchanged.
 
     Args:
         utterances: as yielded by unbatch()
