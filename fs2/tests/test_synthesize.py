@@ -35,7 +35,7 @@ def model(stubbed_model):
 def make_item(
     basename: str, text: str, index: int, chunk_index: int, is_last_input_chunk: bool
 ) -> dict:
-    """One chunk of input text, as prepare_data() produces"""
+    """One chunk of input text, as prepare_data() produces, split at a space"""
     return {
         "basename": basename,
         "characters": text,
@@ -44,6 +44,7 @@ def make_item(
         "index": index,
         "chunk_index": chunk_index,
         "is_last_input_chunk": is_last_input_chunk,
+        "space_after": not is_last_input_chunk,
         "duration_control": 1.0,
     }
 
@@ -364,6 +365,46 @@ class TestApiCombineChunks:
             [a.durations.tolist(), b.durations.tolist()], 0
         )
         assert combined.spec.shape == (80, 6)
+
+    def test_space_only_where_the_text_had_one(self):
+        """A chunk cut in the middle of a word is joined to the next without a
+        space, in the text, the basename and the tokens"""
+        a = make_utterance("abc", 0, 0, False, space_after=False, n_frames=3)
+        b = make_utterance("def", 0, 1, False, space_after=True, n_frames=3)
+        c = make_utterance("ghi", 0, 2, True, n_frames=3)
+        (combined,) = api.combine_chunks([a, b, c])
+        assert combined.text == "abcdef ghi"
+        assert combined.basename == "abcdef-ghi"
+        assert not combined.space_after
+        assert combined.tokens.tolist() == (
+            a.tokens.tolist() + b.tokens.tolist() + [SPACE_TOKEN] + c.tokens.tolist()
+        )
+        assert combined.durations.tolist() == (
+            a.durations.tolist() + b.durations.tolist() + [0] + c.durations.tolist()
+        )
+        assert combined.spec.shape == (80, 9)
+
+    def test_rejoins_text_cut_in_a_word(self, api_model):
+        """From text_to_spec() to combine_chunks(), a text cut at max_length in the
+        middle of a word comes back as it was"""
+        # Without j, q and z, which the stubbed model has no symbols for
+        text = "abcdefghik lmnoprstuv wxyab"
+        batches = api.text_to_spec(
+            api_model, text, split_text=True, desired_length=5, max_length=10
+        )
+        chunks = list(api.unbatch(batches))
+        assert [(c.text, c.space_after) for c in chunks] == [
+            ("abcdefghik", True),
+            ("lmnoprstu", False),
+            ("v wxyab", False),
+        ]
+        (combined,) = api.combine_chunks(chunks)
+        assert combined.text == text
+        assert combined.basename == truncate_basename(slugify(text))
+        decoded = "".join(
+            api_model.text_processor.decode_tokens(combined.tokens.tolist(), None)
+        )
+        assert decoded == text
 
     def test_yields_as_soon_as_a_text_is_complete(self):
         consumed = []

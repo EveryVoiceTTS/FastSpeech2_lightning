@@ -183,6 +183,7 @@ def synthesize(model: FastSpeech2, texts: list[str]) -> tuple[dict, dict]:
             "speaker": "default",
             "duration_control": 1.0,
             "is_last_input_chunk": True,
+            "space_after": False,
         }
         for i, text in enumerate(texts)
     ]

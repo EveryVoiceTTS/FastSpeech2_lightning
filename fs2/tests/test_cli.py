@@ -326,6 +326,38 @@ class TestPrepareSynthesizeData:
                 (2, "bye now. ..... Again"),
             ]
 
+    @pytest.mark.parametrize("source", ["texts", "psv", "plain"])
+    def test_space_after(self, source, tmp_path):
+        """Chunks cut in the middle of a word have no space after them"""
+        text = "abcdefghij klmnopqrst uvwxyz"
+        filelist = None
+        if source == "psv":
+            filelist = tmp_path / "filelist.psv"
+            filelist.write_text(
+                f"basename|characters|language|speaker\nutt0|{text}|foo|bar\n",
+                encoding="utf8",
+            )
+        elif source == "plain":
+            filelist = tmp_path / "filelist.txt"
+            filelist.write_text(text + "\n", encoding="utf8")
+        data = prepare_synthesize_data(
+            texts=None if filelist else [text],
+            language="foo",
+            speaker="bar",
+            duration_control=1.0,
+            filelist=filelist,
+            model=MockModelForPrepare(),
+            text_representation=DatasetTextRepresentation.characters,
+            split_text=True,
+            desired_length=5,
+            max_length=10,
+        )
+        assert [(d["characters"], d["space_after"]) for d in data] == [
+            ("abcdefghij", True),  # cut just before a space
+            ("klmnopqrs", False),  # cut in the middle of a word
+            ("t uvwxyz", False),  # last chunk
+        ]
+
     def test_long_punctuation_only_text_is_chunked(self):
         """Even when chunk_text() leaves it nothing, a long text is chunked,
         to bound the memory synthesis needs"""
@@ -348,6 +380,8 @@ class TestPrepareSynthesizeData:
         assert "".join(chunks) == text
         assert [d["chunk_index"] for d in data] == list(range(50))
         assert [d["is_last_input_chunk"] for d in data] == [False] * 49 + [True]
+        # Contiguous slices of the text: no space between them
+        assert not any(d["space_after"] for d in data)
 
     def test_all_blank_psv_filelist(self, tmp_path):
         """A PSV filelist whose rows are all blank is not read as plain text,

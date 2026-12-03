@@ -12,7 +12,7 @@ from everyvoice.config.type_definitions import (
     SynthesizeOutputFormats,
     TargetTrainingTextRepresentationLevel,
 )
-from everyvoice.text.textsplit import chunk_text, resolve_split_params
+from everyvoice.text.textsplit import chunk_text_with_spacing, resolve_split_params
 from everyvoice.utils import check_file_not_empty, slugify, truncate_basename
 
 if TYPE_CHECKING:
@@ -139,27 +139,26 @@ def split_into_chunks(
     split_text: bool,
     split_params: tuple[int, int, str, str],
     where: str,
-) -> list[str]:
+) -> list[tuple[str, bool]]:
     """Chunk text if split_text is set.
 
-    An empty or blank text gives no chunks, whether it is split or not, so it is
-    skipped, and logged with where, which says how to find it in the input.
-    Any other text gives at least one chunk: chunk_text() leaves out chunks of
-    only punctuation, so if that leaves nothing, the text is still synthesized,
-    as when it isn't split, in chunks of at most max_length characters, so that
-    a long run of punctuation can't make a huge chunk.
+    Returns: a (chunk, space_after) pair for each chunk, where space_after says
+        whether text had whitespace between this chunk and the next one
+
+    An empty or blank text gives no chunks.
     """
     if not text.strip():
         logger.info(f"Skipping {where}: it is empty or blank.")
         return []
     if not split_text:
-        return [text]
-    chunks = chunk_text(text, *split_params)
+        return [(text, False)]
+    chunks = chunk_text_with_spacing(text, *split_params)
     if not chunks:
+        # Contiguous slices of text, so no space between them
         text = text.strip()
         _desired_length, max_length, _strong, _weak = split_params
         chunks = [
-            text[start : start + max_length]
+            (text[start : start + max_length], False)
             for start in range(0, len(text), max_length)
         ]
     return chunks
@@ -179,9 +178,9 @@ def load_data_from_filelist(
 ):
     """Load and chunk the utterances in filelist.
 
-    Each chunk gets "index" (the row or line number in filelist, counting from 0)
-    and "chunk_index" (its position within that text). Empty or blank texts are
-    skipped, and logged.
+    Each chunk gets "index" (the row or line number in filelist, counting from 0),
+    "chunk_index" (its position within that text) and "space_after" (whether the
+    text had whitespace after it). Empty or blank texts are skipped, and logged.
     See get_text_split_params() for split_text, desired_length and max_length.
     """
     if default_language is None:
@@ -210,7 +209,7 @@ def load_data_from_filelist(
                 split_params,
                 f"text {index} of {filelist}",
             )
-            for i, chunk in enumerate(chunks):
+            for i, (chunk, space_after) in enumerate(chunks):
                 data.append(
                     {
                         "basename": d.get(
@@ -223,11 +222,15 @@ def load_data_from_filelist(
                         "is_last_input_chunk": (i == len(chunks) - 1),
                         "index": index,
                         "chunk_index": i,
+                        "space_after": space_after,
                     }
                 )
 
             if chunks:
-                print(f"Processing text: {chunks}", file=sys.stderr)
+                print(
+                    f"Processing text: {[chunk for chunk, _ in chunks]}",
+                    file=sys.stderr,
+                )
 
         if not n_rows:
             # If there are no rows, it means we had a one-line input file. Raise
@@ -261,7 +264,7 @@ def load_data_from_filelist(
                     split_params,
                     f"text {index} of {filelist} (line {index + 1})",
                 )
-                for i, chunk in enumerate(chunks):
+                for i, (chunk, space_after) in enumerate(chunks):
                     data.append(
                         {
                             "basename": truncate_basename(slugify(chunk.strip())),
@@ -271,10 +274,14 @@ def load_data_from_filelist(
                             "is_last_input_chunk": (i == len(chunks) - 1),
                             "index": index,
                             "chunk_index": i,
+                            "space_after": space_after,
                         }
                     )
                 if chunks:
-                    print(f"Processing text: {chunks}", file=sys.stderr)
+                    print(
+                        f"Processing text: {[chunk for chunk, _ in chunks]}",
+                        file=sys.stderr,
+                    )
     return data
 
 
@@ -311,7 +318,8 @@ def prepare_data(
     """Build the list of items to synthesize, one per chunk of input text.
 
     Each item has "index", the position of its text in texts (or its row or line
-    in filelist), and "chunk_index", its position among that text's chunks.
+    in filelist), "chunk_index", its position among that text's chunks, and
+    "space_after", whether the text had whitespace after this chunk.
     Empty or blank texts are skipped, and logged: no item has their index.
     See get_text_split_params() for split_text, desired_length and max_length.
     """
@@ -336,7 +344,7 @@ def prepare_data(
         for index, text in enumerate(texts):
             # Chunk longer texts, for better longform audio synthesis
             chunks = split_into_chunks(text, split_text, split_params, f"text {index}")
-            for i, chunk in enumerate(chunks):
+            for i, (chunk, space_after) in enumerate(chunks):
                 data.append(
                     {
                         "basename": truncate_basename(slugify(chunk)),
@@ -348,10 +356,14 @@ def prepare_data(
                         ),  # True if end of a text_input, False otherwise
                         "index": index,
                         "chunk_index": i,
+                        "space_after": space_after,
                     }
                 )
             if chunks:
-                print(f"Processing text: {chunks}", file=sys.stderr)
+                print(
+                    f"Processing text: {[chunk for chunk, _ in chunks]}",
+                    file=sys.stderr,
+                )
     else:
         assert isinstance(filelist, Path)
         data = load_data_from_filelist(
@@ -629,6 +641,7 @@ def unbatch_synthesis(
                 index=int(batch["index"][i]),
                 chunk_index=int(batch["chunk_index"][i]),
                 is_last_chunk=bool(batch["is_last_input_chunk"][i]),
+                space_after=bool(batch["space_after"][i]),
                 text=batch["raw_text"][i],
                 basename=batch["basename"][i],
                 speaker=batch["speaker"][i],
@@ -655,13 +668,14 @@ def combine_utterance_chunks(
 
     Each combined Utterance is yielded as soon as its last chunk comes in:
     - its spec and wav (if the chunks have one) are its chunks' concatenated;
-    - its text is their texts joined with single spaces (chunking strips the
-      whitespace between chunks);
+    - its text is their texts joined back as in the input text: with a single
+      space after the chunks that were followed by a space in the input;
     - likewise, its tokens are their tokens joined with space_token, whose
-      duration is 0 frames;
+      duration is 0 frames, after the chunks whose space_after is set;
     - its basename is the one shared by all chunks, or else a slug of its text,
       as the output writers do;
-    - it has chunk_index 0 and is_last_chunk True, like a text that was not split.
+    - it has chunk_index 0, is_last_chunk True and space_after False, like a text
+      that was not split.
     A text with a single chunk is yielded as is.
 
     Args:
@@ -683,19 +697,26 @@ def combine_utterance_chunks(
         wavs = [chunk.wav for chunk in chunks if chunk.wav is not None]
 
         def join_tensors(tensors: list[torch.Tensor], separator: int) -> torch.Tensor:
-            """Concatenate tensors, with separator between consecutive ones"""
+            """Concatenate the chunks' tensors, with separator after the chunks
+            followed by a space"""
             sep = torch.tensor(
                 [separator], dtype=tensors[0].dtype, device=tensors[0].device
             )
-            pieces = [tensors[0]]
-            for tensor in tensors[1:]:
-                pieces += [sep, tensor]
+            pieces = []
+            for chunk, tensor in zip(chunks, tensors):
+                pieces.append(tensor)
+                if chunk.space_after and chunk is not chunks[-1]:
+                    pieces.append(sep)
             return torch.cat(pieces)
 
-        text = " ".join(chunk.text for chunk in chunks)
+        text = "".join(
+            chunk.text + (" " if chunk.space_after else "") for chunk in chunks[:-1]
+        )
+        text += chunks[-1].text
         return dataclasses.replace(
             first,
             is_last_chunk=True,
+            space_after=False,
             text=text,
             basename=resolve_chunked_basename(
                 [chunk.basename for chunk in chunks], text
