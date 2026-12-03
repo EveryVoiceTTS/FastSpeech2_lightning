@@ -253,9 +253,7 @@ def synthesize(  # noqa: C901
         logger.info(f"Loading Vocoder from {vocoder_path}")
         try:
             vocoder_ckpt = load_checkpoint(vocoder_path, device=device, minimal=False)
-            vocoder_model, _vocoder_config = load_hifigan_from_checkpoint(
-                vocoder_ckpt, device
-            )
+            vocoder_model = load_hifigan_from_checkpoint(vocoder_ckpt, device)
         except Exception as e:
             raise typer.BadParameter(f"Unable to load '{vocoder_path}': {e}")
         vocoder_global_step = vocoder_model.global_step_at_load or 0

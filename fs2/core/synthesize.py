@@ -546,7 +546,6 @@ def spec_to_wav_batch(
     specs: "torch.Tensor",
     frame_lens: "torch.Tensor",
     vocoder: "HiFiGAN | HiFiGANGenerator",
-    vocoder_config: "HiFiGANConfig",
 ) -> tuple["torch.Tensor", "torch.Tensor", int]:
     """Generate the waveforms of a padded batch of spectrograms.
 
@@ -555,7 +554,6 @@ def spec_to_wav_batch(
             output by the text-to-spec model
         frame_lens: the number of frames of each spectrogram, [B]
         vocoder: the spec-to-wav model
-        vocoder_config: its configuration, normally vocoder.config
 
     Returns: (wavs, wav_lens, sample_rate), where wavs is [B, C (channels),
         T (samples)], still padded, on the CPU, and wav_lens is the number of
@@ -565,7 +563,7 @@ def spec_to_wav_batch(
         synthesize_data,
     )
 
-    wavs, sample_rate = synthesize_data(specs.transpose(1, 2), vocoder, vocoder_config)
+    wavs, sample_rate = synthesize_data(specs.transpose(1, 2), vocoder)
     assert (
         wavs.ndim == 3
     ), f"The generated audio did not contain 3 dimensions. First dimension should be B(atch) and the second dimension should be C(hannels) and third dimension should be T(ime) in samples. Got {wavs.shape} instead."
@@ -573,7 +571,7 @@ def spec_to_wav_batch(
         0
     ), f"You provided {specs.size(0)} utterances, but {wavs.shape[0]} audio files were synthesized instead."
 
-    wav_lens = frame_lens.cpu() * get_output_hop_size(vocoder_config)
+    wav_lens = frame_lens.cpu() * get_output_hop_size(vocoder.config)
     return wavs, wav_lens, sample_rate
 
 
@@ -600,7 +598,6 @@ def spec_to_wav_synthesis(
             synthesis_batch.outputs[synthesis_batch.output_key],
             synthesis_batch.outputs["tgt_lens"],
             vocoder,
-            vocoder.config,
         )
         yield dataclasses.replace(
             synthesis_batch, wavs=wavs, wav_lens=wav_lens, sample_rate=sample_rate

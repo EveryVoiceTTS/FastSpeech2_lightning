@@ -20,7 +20,7 @@ def preprocess(
         ),
     ] = True,
     steps: Annotated[
-        list[make_enum(core.PREPROCESS_CATEGORIES)],  # type: ignore[valid-type]
+        list[make_enum(core.PREPROCESS_CATEGORIES)],  # type: ignore
         typer.Option(
             "-s",
             "--steps",
