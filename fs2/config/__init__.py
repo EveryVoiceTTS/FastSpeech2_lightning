@@ -25,7 +25,11 @@ from pydantic import (
 )
 
 # FastSpeech2Config's latest version number
-LATEST_VERSION: str = "1.1"
+LATEST_VERSION: str = "1.2"
+
+
+class RemovedFeatureError(ValueError):
+    """A config uses a feature that this version of EveryVoice no longer supports."""
 
 
 class ConformerConfig(ConfigModel):
@@ -139,10 +143,6 @@ class FastSpeech2ModelConfig(ConfigModel):
     learn_alignment: bool = Field(
         default=True,
         description="Advanced. Whether to jointly learn alignments using monotonic alignment search module (See Badlani et. al. 2021: https://arxiv.org/abs/2108.10447). If set to False, you will have to provide text/audio alignments separately in 'preprocessed/duration' before training a text-to-spec (feature prediction) model.",
-    )
-    use_global_style_token_module: bool = Field(
-        default=False,
-        description="Whether to use the Global Style Token (GST) module from Style Tokens: Unsupervised Style Modeling, Control and Transfer in End-to-End Speech Synthesis (https://arxiv.org/abs/1803.09017)",
     )
     max_length: int = Field(
         default=1000,
@@ -277,25 +277,9 @@ class FastSpeech2Config(BaseModelWithContact):
         default=None, description="The path of a text configuration file."
     )
 
-    @model_validator(mode="before")  # type: ignore
-    def load_partials(self: dict[Any, Any], info: ValidationInfo):  # type: ignore[misc]
-        config_path = (
-            info.context.get("config_path", None) if info.context is not None else None
-        )
-        return load_partials(
-            self,
-            ("model", "training", "preprocessing", "text"),
-            config_path=config_path,
-        )
-
-    @staticmethod
-    def load_config_from_path(path: Path) -> "FastSpeech2Config":
-        """Load a config from a path"""
-        config = load_config_from_json_or_yaml_path(path)
-        with init_context({"config_path": path}):
-            config = FastSpeech2Config(**config)
-        return config
-
+    # NOTE: pydantic runs "before" model validators in reverse order of
+    # definition, so defining this one before load_partials means it upgrades
+    # the config after any partial config files have been merged in.
     @model_validator(mode="before")
     @classmethod
     def check_and_upgrade_checkpoint(cls, data: Any) -> Any:
@@ -314,6 +298,38 @@ class FastSpeech2Config(BaseModelWithContact):
             # Converting to 1.0 just requires setting the VERSION field
             data["VERSION"] = "1.0"
 
+        # 1.2 removed the Global Style Token module.
+        if ckpt_version < Version("1.2"):
+            data["VERSION"] = "1.2"
+            model = data.get("model")
+            if isinstance(model, dict) and model.pop(
+                "use_global_style_token_module", False
+            ):
+                raise RemovedFeatureError(
+                    "The Global Style Token (GST) module was removed in EveryVoice 0.6.0. "
+                    "Please re-train your model without it, or use everyvoice 0.5.0 "
+                    "for a model that was trained with it."
+                )
+
         return data
+
+    @model_validator(mode="before")  # type: ignore
+    def load_partials(self: dict[Any, Any], info: ValidationInfo):  # type: ignore[misc]
+        config_path = (
+            info.context.get("config_path", None) if info.context is not None else None
+        )
+        return load_partials(
+            self,
+            ("model", "training", "preprocessing", "text"),
+            config_path=config_path,
+        )
+
+    @staticmethod
+    def load_config_from_path(path: Path) -> "FastSpeech2Config":
+        """Load a config from a path"""
+        config = load_config_from_json_or_yaml_path(path)
+        with init_context({"config_path": path}):
+            config = FastSpeech2Config(**config)
+        return config
 
     # INPUT_TODO: initialize text with union of symbols from dataset

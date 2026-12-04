@@ -108,6 +108,7 @@ def train(
     devices: str | int = "auto",
     nodes: int = 1,
     strategy: str = "ddp",
+    auto_resume: bool = False,
 ):
     """Train your Text-to-Spec (FastSpeech2) model
 
@@ -117,6 +118,7 @@ def train(
         devices ("auto" | str | int): the number of GPUs to use on each node as a str or int; use "auto" to let PyTorch Lightning decide
         nodes (int): the number of nodes to use
         strategy (str): the strategy for data parallelization: https://pytorch-lightning.readthedocs.io/en/stable/accelerators/gpu_intermediate.html"
+        auto_resume (bool): Continue this experiment from its last checkpoint if it has one; otherwise start a new run. Enabled automatically when Slurm requeues the job.
     """
     core.train(
         config=config,
@@ -124,6 +126,7 @@ def train(
         devices=str(devices),
         nodes=nodes,
         strategy=strategy,
+        auto_resume=auto_resume,
     )
 
 
@@ -155,7 +158,6 @@ def text_to_spec(
     language: str | None = None,
     speaker: str | None = None,
     duration_control: float = 1.0,
-    style_reference: Path | None = None,
     text_representation: str | DatasetTextRepresentation = "characters",
     split_text: bool | None = None,
     desired_length: int | None = None,
@@ -181,8 +183,6 @@ def text_to_spec(
         speaker (str|None): speaker to use in a multispeaker model
         duration_control (float): multiplies durations, so lower numbers produce
             quicker speaking rates
-        style_reference (Path|None): audio file containing a style reference; the
-            model must have been trained with the global style token module
         text_representation: the representation of the utterances in texts
         split_text (bool|None): whether to split long texts into chunks; None means
             use the model's configuration (text.split_text)
@@ -226,7 +226,6 @@ def text_to_spec(
         model=model,
         text_representation=text_representation,
         duration_control=duration_control,
-        style_reference=style_reference,
         split_text=split_text,
         desired_length=desired_length,
         max_length=max_length,
@@ -235,7 +234,6 @@ def text_to_spec(
         model,
         data,
         model.device,
-        style_reference=style_reference is not None,
         batch_size=batch_size,
         num_workers=num_workers,
     )

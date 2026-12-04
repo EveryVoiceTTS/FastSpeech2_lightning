@@ -97,7 +97,6 @@ class TestSynthesizeHelper:
         defaults = dict(
             model=model,
             texts=None,
-            style_reference=None,
             language=None,
             speaker=None,
             duration_control=1.0,

@@ -12,6 +12,7 @@ def train(
     devices: str,
     nodes: int,
     strategy: str,
+    auto_resume: bool,
 ):
     with spinner():
         import json
@@ -42,4 +43,5 @@ def train(
         devices=devices,
         nodes=nodes,
         strategy=strategy,
+        auto_resume=auto_resume,
     )

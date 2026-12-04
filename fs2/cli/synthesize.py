@@ -15,6 +15,23 @@ from everyvoice.config.type_definitions import (
 from merge_args import merge_args
 
 
+def _style_reference_removed(value: Optional[str]) -> None:
+    if value is not None:
+        raise typer.BadParameter(
+            "--style-reference was removed in EveryVoice 0.6.0, along with the "
+            "Global Style Token (GST) module. Please use everyvoice 0.5.0 if you need it."
+        )
+
+
+# Hidden, so that the removed option gets an explanation instead of "No such option".
+RemovedStyleReferenceOption = Annotated[
+    Optional[str],
+    typer.Option(
+        "--style-reference", "-S", hidden=True, callback=_style_reference_removed
+    ),
+]
+
+
 @merge_args(inference_base_command_interface)
 def synthesize(  # noqa: C901
     model_path: Annotated[
@@ -61,14 +78,7 @@ def synthesize(  # noqa: C901
             help="Control the speaking rate of the synthesis. Set a value to multiply the durations by, so lower numbers produce quicker speaking rates, larger numbers produce slower speaking rates. Default is 1.0",
         ),
     ] = 1.0,
-    style_reference: Annotated[
-        Path | None,
-        typer_file_option(
-            "--style-reference",
-            "-S",
-            help="The path to an audio file containing a style reference. Your text-to-spec must have been trained with the global style token module to use this feature.",
-        ),
-    ] = None,
+    style_reference: RemovedStyleReferenceOption = None,
     speaker: Annotated[
         Optional[str],
         typer.Option(
@@ -256,7 +266,6 @@ def synthesize(  # noqa: C901
     synthesize_helper(
         model=model,
         texts=texts,
-        style_reference=style_reference,
         language=language,
         speaker=speaker,
         duration_control=duration_control,

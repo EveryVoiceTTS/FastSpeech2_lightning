@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest import mock
 
 import pytest
+import typer
 from everyvoice.config.shared_types import ContactInformation
 from everyvoice.config.text_config import TextConfig
 from everyvoice.config.type_definitions import (
@@ -18,6 +19,7 @@ from everyvoice.tests.stubs import TEST_DATA_DIR, flatten_log, mute_logger, temp
 from everyvoice.utils import generic_psv_filelist_reader
 from typer.testing import CliRunner
 
+from ..cli.check_data import check_data_command
 from ..cli.check_data_heavy import check_data_from_filelist
 from ..cli.cli import app
 from ..config import FastSpeech2Config
@@ -161,7 +163,6 @@ class TestPrepareSynthesizeData:
             language="foo",
             speaker="bar",
             duration_control=1.0,
-            style_reference=None,
             filelist=Path(__file__).parent / "data/filelist.psv",
             model=MockModelForPrepare(),
             text_representation=DatasetTextRepresentation.characters,
@@ -178,7 +179,6 @@ class TestPrepareSynthesizeData:
             language="foo",
             speaker="bar",
             duration_control=1.0,
-            style_reference=None,
             filelist=Path(__file__).parent / "data/filelist.psv",
             model=MockModelForPrepare(),
             text_representation=DatasetTextRepresentation.characters,
@@ -195,7 +195,6 @@ class TestPrepareSynthesizeData:
             language=None,
             speaker=None,
             duration_control=1.0,
-            style_reference=None,
             filelist=Path(__file__).parent / "data/filelist.txt",
             model=MockModelForPrepare(),
             text_representation=DatasetTextRepresentation.characters,
@@ -220,7 +219,6 @@ class TestPrepareSynthesizeData:
             language="foo",
             speaker="bar",
             duration_control=1.0,
-            style_reference=None,
             filelist=None,
             model=MockModelForPrepare(),
             text_representation=DatasetTextRepresentation.characters,
@@ -244,7 +242,6 @@ class TestPrepareSynthesizeData:
             language="foo",
             speaker="bar",
             duration_control=1.0,
-            style_reference=None,
             filelist=None,
             model=MockModelForPrepare(
                 text_config=TextConfig(
@@ -455,6 +452,28 @@ class TestCheckData(PreprocessedAudioFixture):
         assert checked_data[0]["pesq"] > 3.0
         assert checked_data[0]["pesq"] < 5.0
         assert checked_data[0]["duration"] == pytest.approx(5.17, abs=0.01)
+
+
+def test_removed_style_reference_option():
+    """--style-reference is hidden, and explains that it was removed."""
+    check_data_app = typer.Typer()
+    check_data_app.command()(check_data_command)
+    runner = CliRunner()
+    with TemporaryDirectory() as tmpdir:
+        file = Path(tmpdir) / "file"
+        file.touch()
+        for cli, args in (
+            (app, ["synthesize", str(file), "--text", "hello"]),
+            (check_data_app, [str(file), str(file)]),
+        ):
+            assert (
+                "--style-reference" not in runner.invoke(cli, args + ["--help"]).output
+            )
+            result = runner.invoke(cli, args + ["--style-reference", str(file)])
+            assert result.exit_code != 0
+            assert "--style-reference was removed in EveryVoice 0.6.0" in flatten_log(
+                result.output
+            )
 
 
 class TestCLI:
