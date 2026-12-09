@@ -1,4 +1,4 @@
-"""Types yielded by the fs2 synthesis API (see api.text_to_spec and api.unbatch).
+"""Types yielded by the fs2 synthesis API (see fs2.text_to_spec and fs2.unbatch).
 
 Deliberately light: torch is only imported for type checking.
 """
@@ -27,10 +27,10 @@ class SynthesisBatch:
             "output" for models without a postnet)
         space_token: the model's token id for " ", which separates the chunks of
             a text when they are combined
-        wavs: after api.spec_to_wav(), the waveforms, [B, C (channels),
+        wavs: after fs2.spec_to_wav(), the waveforms, [B, C (channels),
             T (samples)], still padded, on the CPU; None before
-        wav_lens: after api.spec_to_wav(), the number of samples of each item
-        sample_rate: after api.spec_to_wav(), the sample rate of wavs
+        wav_lens: after fs2.spec_to_wav(), the number of samples of each item
+        sample_rate: after fs2.spec_to_wav(), the sample rate of wavs
     """
 
     outputs: dict[str, Any]
@@ -62,8 +62,8 @@ class Utterance:
         durations: the number of frames of each input token, [N (tokens)];
             durations.sum() == spec.size(-1)
         space_token: the model's token id for " "
-        wav: the waveform, [C (channels), T (samples)], if api.spec_to_wav() was
-            applied before api.unbatch(); None otherwise
+        wav: the waveform, [C (channels), T (samples)], if fs2.spec_to_wav() was
+            applied before fs2.unbatch(); None otherwise
         sample_rate: the sample rate of wav, or None
     """
 

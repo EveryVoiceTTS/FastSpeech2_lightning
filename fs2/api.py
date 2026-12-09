@@ -11,22 +11,21 @@ the EveryVoice new-project wizard:
 
 From there, you can start using the API, which largely parallels the CLI
 
-from everyvoice.model.feature_prediction.FastSpeech2_lightning.fs2 import api
+from everyvoice.api import fs2, hfgl
 # preprocess and train
-config = api.load_config("config/everyvoice-text-to-spec.yaml")
-api.preprocess(config)
-api.train(config)
+config = fs2.load_config("config/everyvoice-text-to-spec.yaml")
+fs2.preprocess(config)
+fs2.train(config)
 
 # load models
 model_path = "logs_and_checkpoints/FeaturePredictionExperiment/base/checkpoints/last.ckpt"
-model = api.load_model(model_path)
-from everyvoice.model.vocoder.HiFiGAN_iSTFT_lightning.hfgl import api as hfgl_api
+model = fs2.load_model(model_path)
 vocoder_path = "logs_and_checkpoints/VocoderExperiment/base/checkpoints/last.ckpt"
-vocoder = hfgl_api.load_model(vocoder_path)
+vocoder = hfgl.load_model(vocoder_path)
 
 # synthesize via the single-function wrapper
 texts = ["utterance 1", "utterance 2"]
-api.synthesize_to_files(model, texts, "output_dir", ["wav"], vocoder=vocoder)
+fs2.synthesize_to_files(model, texts, "output_dir", ["wav"], vocoder=vocoder)
 
 # synthesize step by step (lets you control what you want)
 # copy the body of synthesize_to_files and adjust it to your needs
