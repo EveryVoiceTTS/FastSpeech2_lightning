@@ -43,7 +43,6 @@ from everyvoice.config.type_definitions import (
 
 from . import core
 from .config import FastSpeech2Config
-from .model import FastSpeech2
 from .synthesis_types import SynthesisBatch, Utterance
 
 if TYPE_CHECKING:
@@ -52,6 +51,8 @@ if TYPE_CHECKING:
         HiFiGAN,
         HiFiGANGenerator,
     )
+
+    from .model import FastSpeech2
 
 
 def load_config(
@@ -132,7 +133,7 @@ def train(
 def load_model(
     model_path: Path | str,
     accelerator: str = "auto",
-) -> FastSpeech2:
+) -> "FastSpeech2":
     """Load a FastSpeech2 model from a checkpoint, ready for generating mel specs.
 
     Its configuration is available as model.config, and the training step the
@@ -151,7 +152,7 @@ def load_model(
 
 
 def text_to_spec(
-    model: FastSpeech2,
+    model: "FastSpeech2",
     texts: Sequence[str] | str,
     *,
     language: str | None = None,
@@ -317,7 +318,7 @@ def check_vocoder(vocoder) -> None:
 
 def write_to_files(
     utterances: Iterable[Utterance],
-    model: FastSpeech2,
+    model: "FastSpeech2",
     output_dir: Path | str,
     output_types: Sequence[SynthesizeOutputFormats | str],
     *,
@@ -378,7 +379,7 @@ def write_to_files(
 
 
 def synthesize_to_files(
-    model: FastSpeech2,
+    model: "FastSpeech2",
     texts: Sequence[str] | str,
     output_dir: Path | str,
     output_types: Sequence[SynthesizeOutputFormats | str],
