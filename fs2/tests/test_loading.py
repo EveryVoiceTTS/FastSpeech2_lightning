@@ -3,7 +3,7 @@ from pathlib import Path
 
 import torch
 from everyvoice.config.shared_types import ContactInformation
-from everyvoice.config.text_config import Symbols, TextConfig
+from everyvoice.config.text_config import LanguageBoundaries, Symbols, TextConfig
 from everyvoice.config.type_definitions import DatasetTextRepresentation
 from everyvoice.tests.model_stubs import STUBBED_MODEL_GLOBAL_STEP
 from everyvoice.tests.stubs import CONFIG_DIR, TEST_CONTACT, capture_logs
@@ -404,6 +404,39 @@ class TestLoadingData:
                 DatasetTextRepresentation.characters,
             )
             return data
+
+    def test_rows_chunked_by_their_language(self, tmp_path):
+        model = StubModelWithConfigOnly()
+        model.config.text.split_text = True
+        model.config.text.boundaries = {
+            "eng": LanguageBoundaries(strong="."),
+            "fra": LanguageBoundaries(strong=";"),
+        }
+        text = "un deux trois. quatre cinq; six sept huit"
+        filelist = tmp_path / "filelist.psv"
+        filelist.write_text(
+            "basename|characters|language|speaker\n"
+            f"u0|{text}|eng|s\nu1|{text}|fra|s\n"
+        )
+
+        def chunks_by_index(language=None) -> dict[int, list[str]]:
+            data = load_data_from_filelist(
+                filelist,
+                model,  # type: ignore[arg-type]
+                DatasetTextRepresentation.characters,
+                language=language,
+                desired_length=10,
+                max_length=30,
+            )
+            chunks: dict[int, list[str]] = {}
+            for d in data:
+                chunks.setdefault(d["index"], []).append(d["characters"])
+            return chunks
+
+        mixed = chunks_by_index()
+        assert mixed[0] == chunks_by_index("eng")[0]
+        assert mixed[1] == chunks_by_index("fra")[1]
+        assert mixed[0] != mixed[1]
 
     def test_combine_filelist_data(self):
         first = self.write_and_load("line 1\nline 2\n")

@@ -1,3 +1,4 @@
+import functools
 import math
 import sys
 import textwrap
@@ -188,25 +189,29 @@ def load_data_from_filelist(
     if default_speaker is None:
         default_speaker = next(iter(model.speaker2id.keys()), None)
 
-    split_text, split_params = get_text_split_params(
-        model,
-        language or default_language,
-        text_representation,
-        split_text=split_text,
-        desired_length=desired_length,
-        max_length=max_length,
-    )
+    @functools.cache
+    def split_params_for(
+        text_language: str | None,
+    ) -> tuple[bool, tuple[int, int, str, str]]:
+        return get_text_split_params(
+            model,
+            text_language,
+            text_representation,
+            split_text=split_text,
+            desired_length=desired_length,
+            max_length=max_length,
+        )
 
     try:
         data = []
         n_rows = 0
         for index, d in enumerate(model.config.training.filelist_loader(filelist)):
             n_rows += 1
+            text_language = language or d.get("language", default_language)
             # Chunk longer texts, for better longform audio synthesis
             chunks = split_into_chunks(
                 d[text_representation.value] or "",
-                split_text,
-                split_params,
+                *split_params_for(text_language),
                 f"text {index} of {filelist}",
             )
             for i, (chunk, space_after) in enumerate(chunks):
@@ -217,7 +222,7 @@ def load_data_from_filelist(
                             truncate_basename(slugify(chunk)),
                         ),  # Only truncate the basename if the basename doesn't already exist in the filelist.
                         text_representation.value: chunk,
-                        "language": language or d.get("language", default_language),
+                        "language": text_language,
                         "speaker": speaker or d.get("speaker", default_speaker),
                         "is_last_input_chunk": (i == len(chunks) - 1),
                         "index": index,
@@ -260,8 +265,7 @@ def load_data_from_filelist(
                 # Chunk longer texts, for better longform audio synthesis
                 chunks = split_into_chunks(
                     line,
-                    split_text,
-                    split_params,
+                    *split_params_for(language or default_language),
                     f"text {index} of {filelist} (line {index + 1})",
                 )
                 for i, (chunk, space_after) in enumerate(chunks):
