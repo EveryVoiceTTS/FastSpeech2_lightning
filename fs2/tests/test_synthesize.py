@@ -562,6 +562,28 @@ class TestApiWriteToFiles:
             list(api.write_to_files(utterances, api_model, tmp_path, ["wav"]))
 
 
+class TestApiSynthesize:
+    def test_matches_pipeline(self, api_model, vocoder):
+        texts = [SHORT_TEXT, "", LONG_TEXT]
+        batches = api.text_to_spec(api_model, texts, batch_size=2, **CHUNKING)
+        expected = list(
+            api.combine_chunks(api.unbatch(api.spec_to_wav(batches, vocoder)))
+        )
+        utterances = list(
+            api.synthesize(api_model, texts, vocoder=vocoder, batch_size=2, **CHUNKING)
+        )
+        assert [u.index for u in utterances] == [0, 2]
+        for u, e in zip(utterances, expected, strict=True):
+            assert u.text == e.text
+            assert torch.equal(u.spec, e.spec)
+            assert u.wav is not None and e.wav is not None
+            assert torch.equal(u.wav, e.wav)
+
+    def test_no_wav_without_vocoder(self, api_model):
+        (utterance,) = api.synthesize(api_model, SHORT_TEXT)
+        assert utterance.wav is None
+
+
 class TestApiSynthesizeToFiles:
     def test_writes_files(self, api_model, vocoder, tmp_path):
         result = api.synthesize_to_files(

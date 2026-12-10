@@ -23,12 +23,25 @@ model = fs2.load_model(model_path)
 vocoder_path = "logs_and_checkpoints/VocoderExperiment/base/checkpoints/last.ckpt"
 vocoder = hfgl.load_model(vocoder_path)
 
-# synthesize via the single-function wrapper
 texts = ["utterance 1", "utterance 2"]
+
+# synthesize in memory: one Utterance per text, as soon as it is ready
+for utterance in fs2.synthesize(model, texts, vocoder=vocoder):
+    utterance.text, utterance.spec, utterance.wav, utterance.sample_rate
+
+# synthesize and write files, as `everyvoice synthesize from-text` does
 fs2.synthesize_to_files(model, texts, "output_dir", ["wav"], vocoder=vocoder)
 
-# synthesize step by step (lets you control what you want)
-# copy the body of synthesize_to_files and adjust it to your needs
+# the same pipeline step by step, e.g., to work on whole batches
+batches = fs2.text_to_spec(model, texts)  # spectrograms, by batches of chunks
+batches = fs2.spec_to_wav(batches, vocoder)  # optional: generate waveforms
+utterances = fs2.unbatch(batches)  # one Utterance per chunk
+utterances = fs2.combine_chunks(utterances)  # one Utterance per input text
+utterances = fs2.write_to_files(  # optional: write files
+    utterances, model, "output_dir", ["wav"], vocoder=vocoder
+)
+for utterance in utterances:  # nothing runs until you iterate
+    ... (audio is utterance.wav, spec is utterance.spec, etc; see Utterance docs)
 """
 
 import multiprocessing as mp
@@ -149,6 +162,76 @@ def load_model(
     return core.load_model(
         Path(model_path), device=get_device_from_accelerator(accelerator)
     )
+
+
+### Synthesis pipeline -- all in one functions
+
+
+def synthesize(
+    model: "FastSpeech2",
+    texts: Sequence[str] | str,
+    *,
+    vocoder: "HiFiGAN | HiFiGANGenerator | None" = None,
+    **text_to_spec_args,
+) -> Iterator[Utterance]:
+    """Synthesize texts in memory: the whole pipeline, from text_to_spec() to
+    combine_chunks(), in one call.
+
+    Args:
+        model, texts, and **text_to_spec_args: see text_to_spec()
+        vocoder: the spec-to-wav model, see everyvoice.api.hfgl.load_model();
+            None means spectrograms only
+
+    Yields: one Utterance per input text, in the order of the texts, as soon as
+        it is synthesized, with its wav if vocoder is given. Empty or blank texts
+        are skipped.
+    """
+    batches = text_to_spec(model, texts, **text_to_spec_args)
+    if vocoder is not None:
+        batches = spec_to_wav(batches, vocoder)
+    yield from combine_chunks(unbatch(batches))
+
+
+def synthesize_to_files(
+    model: "FastSpeech2",
+    texts: Sequence[str] | str,
+    output_dir: Path | str,
+    output_types: Sequence[SynthesizeOutputFormats | str],
+    *,
+    vocoder: "HiFiGAN | HiFiGANGenerator | None" = None,
+    simple_filenames: bool = False,
+    **text_to_spec_args,
+) -> None:
+    """Synthesize texts and write their files: synthesize() and write_to_files()
+    in one call.
+
+    If the need arises, this function could return the names of the files written.
+
+    Args:
+        model, texts, and **text_to_spec_args: see text_to_spec()
+        output_dir, output_types, simple_filenames: see write_to_files()
+        vocoder: the spec-to-wav model, required for "wav" and "readalong-html"
+            output
+    """
+    if needs_wavs(output_types):
+        check_vocoder(vocoder)
+    else:
+        vocoder = None  # no waveforms needed: skip vocoding
+    utterances = synthesize(model, texts, vocoder=vocoder, **text_to_spec_args)
+    written_utterances = write_to_files(
+        utterances,
+        model,
+        output_dir,
+        output_types,
+        vocoder=vocoder,
+        simple_filenames=simple_filenames,
+    )
+    # Nothing runs until the generators are iterated through
+    for _ in written_utterances:
+        pass
+
+
+### Synthesis pipeline -- component functions for fine control
 
 
 def text_to_spec(
@@ -376,55 +459,3 @@ def write_to_files(
             writer.finalize()
 
     return generator()
-
-
-def synthesize_to_files(
-    model: "FastSpeech2",
-    texts: Sequence[str] | str,
-    output_dir: Path | str,
-    output_types: Sequence[SynthesizeOutputFormats | str],
-    *,
-    vocoder: "HiFiGAN | HiFiGANGenerator | None" = None,
-    simple_filenames: bool = False,
-    **text_to_spec_args,
-) -> None:
-    """Synthesize texts and write their files: the whole pipeline, from
-    text_to_spec() to write_to_files(), in one call.
-
-    If the need arises, this function could return the names of the files written.
-
-    This function is both a convenience wrapper for the whole synthesis pipeline
-    and a sample you can copy and modify for your needs, since it uses only
-    functions from this API.
-
-    Args:
-        model, texts, and **text_to_spec_args: see text_to_spec()
-        output_dir, output_types, simple_filenames: see write_to_files()
-        vocoder: the spec-to-wav model, required for "wav" and "readalong-html"
-            output
-    """
-    # Prepare the synthesis generators -- nothing actually happens yet here
-    prediction_batches = text_to_spec(model, texts, **text_to_spec_args)
-    # Check if vocoding is necessary, and if so call spec_to_wav()
-    if needs_wavs(output_types):
-        check_vocoder(vocoder)
-        assert vocoder
-        prediction_batches = spec_to_wav(prediction_batches, vocoder)
-    # Convert batches optimized for GPU performance into a stream of utterances.
-    # Removes padding in the process.
-    utterances = unbatch(prediction_batches)
-    # text_to_spec chunks long utterances -- combine chunks back together
-    utterances = combine_chunks(utterances)
-    # Create the files for the output_types specified
-    written_utterances = write_to_files(
-        utterances,
-        model,
-        output_dir,
-        output_types,
-        vocoder=vocoder,
-        simple_filenames=simple_filenames,
-    )
-    # The above code only creates generators, but does not run anything.
-    # Iterate through the generators to make it all actually happen.
-    for _ in written_utterances:
-        pass
