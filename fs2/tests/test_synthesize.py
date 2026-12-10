@@ -20,7 +20,7 @@ from ..core.synthesize import (
     synthesize_helper,
     text_to_spec_synthesis,
 )
-from ..synthesis_types import SynthesisBatch, Utterance
+from ..synthesis_types import SynthesisBatch, SynthesisInput, Utterance
 from .utterance_stubs import SPACE_TOKEN, make_utterance
 
 
@@ -582,6 +582,56 @@ class TestApiSynthesize:
     def test_no_wav_without_vocoder(self, api_model):
         (utterance,) = api.synthesize(api_model, SHORT_TEXT)
         assert utterance.wav is None
+
+
+class TestApiSynthesisInput:
+    @pytest.fixture()
+    def two_voice_model(self, api_model):
+        """api_model with a second speaker and language, "other", which has no
+        chunking boundaries"""
+        api_model.speaker2id = {"default": 0, "other": 1}
+        api_model.lang2id = {"default": 0, "other": 1}
+        return api_model
+
+    def test_text_settings_override_defaults(self, two_voice_model):
+        texts = [
+            SynthesisInput(SHORT_TEXT, speaker="default", language="default"),
+            SHORT_TEXT,
+            SynthesisInput(SHORT_TEXT, basename="my-name"),
+        ]
+        utterances = api.synthesize(
+            two_voice_model, texts, default_speaker="other", default_language="other"
+        )
+        slug = truncate_basename(slugify(SHORT_TEXT))
+        assert [(u.speaker, u.language, u.basename) for u in utterances] == [
+            ("default", "default", slug),
+            ("other", "other", slug),
+            ("other", "other", "my-name"),
+        ]
+
+    def test_single_input(self, api_model):
+        (utterance,) = api.synthesize(api_model, SynthesisInput(SHORT_TEXT))
+        assert utterance.text == SHORT_TEXT
+
+    def test_basename_of_chunked_text(self, api_model):
+        text = SynthesisInput(LONG_TEXT, basename="my-name")
+        chunks = list(api.unbatch(api.text_to_spec(api_model, text, **CHUNKING)))
+        assert len(chunks) == 3
+        assert all(c.basename == "my-name" for c in chunks)
+        (combined,) = api.combine_chunks(chunks)
+        assert combined.basename == "my-name"
+
+    def test_chunked_by_its_language(self, two_voice_model):
+        texts = [LONG_TEXT, SynthesisInput(LONG_TEXT, language="other")]
+        by_index: dict[int, list[str]] = {}
+        for u in api.unbatch(api.text_to_spec(two_voice_model, texts, **CHUNKING)):
+            by_index.setdefault(u.index, []).append(u.text)
+        assert by_index[0] == [
+            "This is chunk one.",
+            "This is chunk two.",
+            "This is chunk three.",
+        ]
+        assert by_index[1] != by_index[0]  # no boundaries for "other"
 
 
 class TestApiSynthesizeToFiles:

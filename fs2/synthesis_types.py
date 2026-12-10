@@ -1,4 +1,4 @@
-"""Types yielded by the fs2 synthesis API (see fs2.text_to_spec and fs2.unbatch).
+"""Types used by the fs2 synthesis API (see fs2.text_to_spec and fs2.unbatch).
 
 Deliberately light: torch is only imported for type checking.
 """
@@ -8,6 +8,22 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     import torch
+
+
+@dataclass
+class SynthesisInput:
+    """One text to synthesize, with its own settings.
+
+    Attributes:
+        text: the text to synthesize
+        speaker, language: None means the call's default_speaker/default_language
+        basename: the basename of its output files; None means a slug of its text
+    """
+
+    text: str
+    speaker: str | None = None
+    language: str | None = None
+    basename: str | None = None
 
 
 @dataclass

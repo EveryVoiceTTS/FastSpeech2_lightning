@@ -28,7 +28,7 @@ if TYPE_CHECKING:
 
     from ..model import FastSpeech2, FastSpeech2Config
     from ..prediction_writers import OutputWriter, UtteranceWriter
-    from ..synthesis_types import SynthesisBatch, Utterance
+    from ..synthesis_types import SynthesisBatch, SynthesisInput, Utterance
 
 
 def validate_data_keys_with_model_keys(
@@ -304,7 +304,7 @@ def combine_filelist_data(*filelists: list[dict[str, Any]]) -> list[dict[str, An
 
 
 def prepare_data(
-    texts: Optional[Iterable[str]],
+    texts: Optional[Iterable["str | SynthesisInput"]],
     language: str | None,
     speaker: str | None,
     filelist: Path | None,
@@ -322,7 +322,12 @@ def prepare_data(
     "space_after", whether the text had whitespace after this chunk.
     Empty or blank texts are skipped, and logged: no item has their index.
     See get_text_split_params() for split_text, desired_length and max_length.
+
+    The speaker and language of a SynthesisInput in texts override speaker and
+    language, while those of filelist rows don't.
     """
+    from ..synthesis_types import SynthesisInput
+
     data: list[dict[str, Any]]
     # NOTE: The wizard adds a default speaker=`default` to the data.
     # It also asks for a language that the user choses from a list which then becomes the default lanaguage, like `und`.
@@ -333,24 +338,33 @@ def prepare_data(
     split_kwargs: dict[str, Any] = dict(
         split_text=split_text, desired_length=desired_length, max_length=max_length
     )
-    split_text, split_params = get_text_split_params(
-        model, language or DEFAULT_LANGUAGE, text_representation, **split_kwargs
-    )
 
     if (texts and filelist) or (not texts and not filelist):
         raise ValueError("Provide exactly one of filelist or texts")
     if texts:
         data = []
+        split_params_by_language: dict[
+            str | None, tuple[bool, tuple[int, int, str, str]]
+        ] = {}
         for index, text in enumerate(texts):
+            if isinstance(text, str):
+                text = SynthesisInput(text)
+            text_language = text.language or language or DEFAULT_LANGUAGE
+            if text_language not in split_params_by_language:
+                split_params_by_language[text_language] = get_text_split_params(
+                    model, text_language, text_representation, **split_kwargs
+                )
             # Chunk longer texts, for better longform audio synthesis
-            chunks = split_into_chunks(text, split_text, split_params, f"text {index}")
+            chunks = split_into_chunks(
+                text.text, *split_params_by_language[text_language], f"text {index}"
+            )
             for i, (chunk, space_after) in enumerate(chunks):
                 data.append(
                     {
-                        "basename": truncate_basename(slugify(chunk)),
+                        "basename": text.basename or truncate_basename(slugify(chunk)),
                         text_representation.value: chunk,
-                        "language": language or DEFAULT_LANGUAGE,
-                        "speaker": speaker or DEFAULT_SPEAKER,
+                        "language": text_language,
+                        "speaker": text.speaker or speaker or DEFAULT_SPEAKER,
                         "is_last_input_chunk": (
                             i == len(chunks) - 1
                         ),  # True if end of a text_input, False otherwise

@@ -12,7 +12,7 @@ from everyvoice.config.type_definitions import (
 
 from . import core
 from .config import FastSpeech2Config
-from .synthesis_types import SynthesisBatch, Utterance
+from .synthesis_types import SynthesisBatch, SynthesisInput, Utterance
 
 if TYPE_CHECKING:
     import torch
@@ -125,7 +125,7 @@ def load_model(
 
 def synthesize(
     model: "FastSpeech2",
-    texts: Iterable[str] | str,
+    texts: Iterable[str | SynthesisInput] | str | SynthesisInput,
     *,
     vocoder: "HiFiGAN | HiFiGANGenerator | None" = None,
     **text_to_spec_args,
@@ -150,7 +150,7 @@ def synthesize(
 
 def synthesize_to_files(
     model: "FastSpeech2",
-    texts: Iterable[str] | str,
+    texts: Iterable[str | SynthesisInput] | str | SynthesisInput,
     output_dir: Path | str,
     output_types: Sequence[SynthesizeOutputFormats | str],
     *,
@@ -192,10 +192,10 @@ def synthesize_to_files(
 
 def text_to_spec(
     model: "FastSpeech2",
-    texts: Iterable[str] | str,
+    texts: Iterable[str | SynthesisInput] | str | SynthesisInput,
     *,
-    language: str | None = None,
-    speaker: str | None = None,
+    default_language: str | None = None,
+    default_speaker: str | None = None,
     duration_control: float = 1.0,
     text_representation: str | DatasetTextRepresentation = "characters",
     split_text: bool | None = None,
@@ -217,9 +217,12 @@ def text_to_spec(
     Args:
         model (FastSpeech2): the model to use, see load_model(); synthesis runs on
             the device the model is on, and puts the model in eval mode
-        texts (Iterable[str] | str): the utterances to synthesize, or a single one
-        language (str|None): language to use in a multilingual model
-        speaker (str|None): speaker to use in a multispeaker model
+        texts: the utterances to synthesize, or a single one; each a str, or a
+            SynthesisInput to set its own speaker, language or basename
+        default_language (str|None): the language of the texts that don't set
+            theirs, in a multilingual model
+        default_speaker (str|None): the speaker of the texts that don't set
+            theirs, in a multispeaker model
         duration_control (float): multiplies durations, so lower numbers produce
             quicker speaking rates
         text_representation: the representation of the utterances in texts
@@ -244,7 +247,7 @@ def text_to_spec(
         text_to_spec_synthesis,
     )
 
-    if isinstance(texts, str):
+    if isinstance(texts, (str, SynthesisInput)):
         texts = [texts]
     if not texts:
         return
@@ -253,8 +256,8 @@ def text_to_spec(
     check_text_representation(model, text_representation)
     data = prepare_data(
         texts=texts,
-        language=language,
-        speaker=speaker,
+        language=default_language,
+        speaker=default_speaker,
         filelist=None,
         model=model,
         text_representation=text_representation,
