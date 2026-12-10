@@ -1,4 +1,4 @@
-"""The fs2 API: use and see everyvoice.api.fs2"""
+"""The fs2 API: for use and documentation, see everyvoice.api.fs2"""
 
 import multiprocessing as mp
 from collections.abc import Iterable, Iterator, Sequence
@@ -125,7 +125,7 @@ def load_model(
 
 def synthesize(
     model: "FastSpeech2",
-    texts: Sequence[str] | str,
+    texts: Iterable[str] | str,
     *,
     vocoder: "HiFiGAN | HiFiGANGenerator | None" = None,
     **text_to_spec_args,
@@ -150,7 +150,7 @@ def synthesize(
 
 def synthesize_to_files(
     model: "FastSpeech2",
-    texts: Sequence[str] | str,
+    texts: Iterable[str] | str,
     output_dir: Path | str,
     output_types: Sequence[SynthesizeOutputFormats | str],
     *,
@@ -192,7 +192,7 @@ def synthesize_to_files(
 
 def text_to_spec(
     model: "FastSpeech2",
-    texts: Sequence[str] | str,
+    texts: Iterable[str] | str,
     *,
     language: str | None = None,
     speaker: str | None = None,
@@ -217,7 +217,7 @@ def text_to_spec(
     Args:
         model (FastSpeech2): the model to use, see load_model(); synthesis runs on
             the device the model is on, and puts the model in eval mode
-        texts (Sequence[str] | str): the utterances to synthesize, or a single one
+        texts (Iterable[str] | str): the utterances to synthesize, or a single one
         language (str|None): language to use in a multilingual model
         speaker (str|None): speaker to use in a multispeaker model
         duration_control (float): multiplies durations, so lower numbers produce
@@ -252,7 +252,7 @@ def text_to_spec(
     text_representation = DatasetTextRepresentation(text_representation)
     check_text_representation(model, text_representation)
     data = prepare_data(
-        texts=list(texts),
+        texts=texts,
         language=language,
         speaker=speaker,
         filelist=None,

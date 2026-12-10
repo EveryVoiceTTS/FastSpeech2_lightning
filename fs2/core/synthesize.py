@@ -304,7 +304,7 @@ def combine_filelist_data(*filelists: list[dict[str, Any]]) -> list[dict[str, An
 
 
 def prepare_data(
-    texts: Optional[list[str]],
+    texts: Optional[Iterable[str]],
     language: str | None,
     speaker: str | None,
     filelist: Path | None,
@@ -779,7 +779,7 @@ def write_utterances(
 
 def synthesize_helper(
     model: "FastSpeech2",
-    texts: Optional[list[str]],
+    texts: Optional[Iterable[str]],
     language: Optional[str],
     speaker: Optional[str],
     duration_control: Optional[float],
