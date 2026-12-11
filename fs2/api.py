@@ -1,5 +1,22 @@
 """The fs2 API: for use and documentation, see everyvoice.api.fs2"""
 
+__all__ = [
+    "load_config",
+    "preprocess",
+    "train",
+    "load_model",
+    "synthesize",
+    "synthesize_to_files",
+    "text_to_spec",
+    "spec_to_wav",
+    "unbatch",
+    "combine_chunks",
+    "write_to_files",
+    "SynthesisInput",
+    "SynthesisBatch",
+    "Utterance",
+]
+
 import multiprocessing as mp
 from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
