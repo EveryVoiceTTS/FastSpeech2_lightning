@@ -3,7 +3,7 @@ import math
 import sys
 import textwrap
 from collections import Counter
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -165,6 +165,66 @@ def split_into_chunks(
     return chunks
 
 
+def chunk_inputs(
+    inputs: Iterable["SynthesisInput"],
+    model: "FastSpeech2",
+    text_representation: DatasetTextRepresentation,
+    default_language: str | None,
+    default_speaker: str | None,
+    split_text: bool | None = None,
+    desired_length: int | None = None,
+    max_length: int | None = None,
+    where: Callable[[int], str] = lambda index: f"text {index}",
+) -> list[dict[str, Any]]:
+    """Chunk each input, giving one item to synthesize per chunk.
+
+    Each item has "index" (the position of its input), "chunk_index" (its
+    position among that input's chunks) and "space_after" (whether the input had
+    whitespace after it). An input's speaker, language and basename override the
+    defaults; each input is chunked by its language. Empty or blank texts are
+    skipped, and logged, naming them with where(index).
+    See get_text_split_params() for split_text, desired_length and max_length.
+    """
+
+    @functools.cache
+    def split_params_for(
+        language: str | None,
+    ) -> tuple[bool, tuple[int, int, str, str]]:
+        return get_text_split_params(
+            model,
+            language,
+            text_representation,
+            split_text=split_text,
+            desired_length=desired_length,
+            max_length=max_length,
+        )
+
+    data = []
+    for index, text in enumerate(inputs):
+        language = text.language or default_language
+        # Chunk longer texts, for better longform audio synthesis
+        chunks = split_into_chunks(text.text, *split_params_for(language), where(index))
+        for i, (chunk, space_after) in enumerate(chunks):
+            data.append(
+                {
+                    "basename": text.basename or truncate_basename(slugify(chunk)),
+                    text_representation.value: chunk,
+                    "language": language,
+                    "speaker": text.speaker or default_speaker,
+                    "is_last_input_chunk": (i == len(chunks) - 1),
+                    "index": index,
+                    "chunk_index": i,
+                    "space_after": space_after,
+                }
+            )
+        if chunks:
+            print(
+                f"Processing text: {[chunk for chunk, _ in chunks]}",
+                file=sys.stderr,
+            )
+    return data
+
+
 def load_data_from_filelist(
     filelist: Path,
     model: "FastSpeech2",
@@ -189,59 +249,38 @@ def load_data_from_filelist(
     if default_speaker is None:
         default_speaker = next(iter(model.speaker2id.keys()), None)
 
-    @functools.cache
-    def split_params_for(
-        text_language: str | None,
-    ) -> tuple[bool, tuple[int, int, str, str]]:
-        return get_text_split_params(
-            model,
-            text_language,
-            text_representation,
-            split_text=split_text,
-            desired_length=desired_length,
-            max_length=max_length,
-        )
+    from ..synthesis_types import SynthesisInput
 
+    chunk_kwargs: dict[str, Any] = dict(
+        model=model,
+        text_representation=text_representation,
+        split_text=split_text,
+        desired_length=desired_length,
+        max_length=max_length,
+    )
     try:
-        data = []
-        n_rows = 0
-        for index, d in enumerate(model.config.training.filelist_loader(filelist)):
-            n_rows += 1
-            text_language = language or d.get("language", default_language)
-            # Chunk longer texts, for better longform audio synthesis
-            chunks = split_into_chunks(
-                d[text_representation.value] or "",
-                *split_params_for(text_language),
-                f"text {index} of {filelist}",
-            )
-            for i, (chunk, space_after) in enumerate(chunks):
-                data.append(
-                    {
-                        "basename": d.get(
-                            "basename",
-                            truncate_basename(slugify(chunk)),
-                        ),  # Only truncate the basename if the basename doesn't already exist in the filelist.
-                        text_representation.value: chunk,
-                        "language": text_language,
-                        "speaker": speaker or d.get("speaker", default_speaker),
-                        "is_last_input_chunk": (i == len(chunks) - 1),
-                        "index": index,
-                        "chunk_index": i,
-                        "space_after": space_after,
-                    }
-                )
-
-            if chunks:
-                print(
-                    f"Processing text: {[chunk for chunk, _ in chunks]}",
-                    file=sys.stderr,
-                )
-
-        if not n_rows:
+        rows = model.config.training.filelist_loader(filelist)
+        if not rows:
             # If there are no rows, it means we had a one-line input file. Raise
             # KeyError so we enter the except block below and read it as a plain
             # text file. (Rows that are all blank are not a reason to do so.)
             raise KeyError
+        inputs = [
+            SynthesisInput(
+                d[text_representation.value] or "",
+                speaker=speaker or d.get("speaker"),
+                language=language or d.get("language"),
+                basename=d.get("basename"),
+            )
+            for d in rows
+        ]
+        return chunk_inputs(
+            inputs,
+            default_language=default_language,
+            default_speaker=default_speaker,
+            where=lambda index: f"text {index} of {filelist}",
+            **chunk_kwargs,
+        )
     except KeyError:
         # TODO: Errors should have better formatting:
         #       https://github.com/EveryVoiceTTS/FastSpeech2_lightning/issues/26
@@ -259,34 +298,14 @@ def load_data_from_filelist(
             Your filelist did not contain the correct keys so we will assume it is in the plain text format.
             Text can either be defined as 'characters' or 'phones'.
             """))
-        data = []
         with open(filelist, encoding="utf8") as file:
-            for index, line in enumerate(file):
-                # Chunk longer texts, for better longform audio synthesis
-                chunks = split_into_chunks(
-                    line,
-                    *split_params_for(language or default_language),
-                    f"text {index} of {filelist} (line {index + 1})",
-                )
-                for i, (chunk, space_after) in enumerate(chunks):
-                    data.append(
-                        {
-                            "basename": truncate_basename(slugify(chunk.strip())),
-                            text_representation.value: chunk.strip(),
-                            "language": language or default_language,
-                            "speaker": speaker or default_speaker,
-                            "is_last_input_chunk": (i == len(chunks) - 1),
-                            "index": index,
-                            "chunk_index": i,
-                            "space_after": space_after,
-                        }
-                    )
-                if chunks:
-                    print(
-                        f"Processing text: {[chunk for chunk, _ in chunks]}",
-                        file=sys.stderr,
-                    )
-    return data
+            return chunk_inputs(
+                (SynthesisInput(line.strip()) for line in file),
+                default_language=language or default_language,
+                default_speaker=speaker or default_speaker,
+                where=lambda index: f"text {index} of {filelist} (line {index + 1})",
+                **chunk_kwargs,
+            )
 
 
 def combine_filelist_data(*filelists: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -346,42 +365,14 @@ def prepare_data(
     if (texts and filelist) or (not texts and not filelist):
         raise ValueError("Provide exactly one of filelist or texts")
     if texts:
-        data = []
-        split_params_by_language: dict[
-            str | None, tuple[bool, tuple[int, int, str, str]]
-        ] = {}
-        for index, text in enumerate(texts):
-            if isinstance(text, str):
-                text = SynthesisInput(text)
-            text_language = text.language or language or DEFAULT_LANGUAGE
-            if text_language not in split_params_by_language:
-                split_params_by_language[text_language] = get_text_split_params(
-                    model, text_language, text_representation, **split_kwargs
-                )
-            # Chunk longer texts, for better longform audio synthesis
-            chunks = split_into_chunks(
-                text.text, *split_params_by_language[text_language], f"text {index}"
-            )
-            for i, (chunk, space_after) in enumerate(chunks):
-                data.append(
-                    {
-                        "basename": text.basename or truncate_basename(slugify(chunk)),
-                        text_representation.value: chunk,
-                        "language": text_language,
-                        "speaker": text.speaker or speaker or DEFAULT_SPEAKER,
-                        "is_last_input_chunk": (
-                            i == len(chunks) - 1
-                        ),  # True if end of a text_input, False otherwise
-                        "index": index,
-                        "chunk_index": i,
-                        "space_after": space_after,
-                    }
-                )
-            if chunks:
-                print(
-                    f"Processing text: {[chunk for chunk, _ in chunks]}",
-                    file=sys.stderr,
-                )
+        data = chunk_inputs(
+            (SynthesisInput(t) if isinstance(t, str) else t for t in texts),
+            model,
+            text_representation,
+            default_language=language or DEFAULT_LANGUAGE,
+            default_speaker=speaker or DEFAULT_SPEAKER,
+            **split_kwargs,
+        )
     else:
         assert isinstance(filelist, Path)
         data = load_data_from_filelist(
