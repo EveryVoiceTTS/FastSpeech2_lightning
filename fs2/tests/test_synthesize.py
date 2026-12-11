@@ -20,7 +20,7 @@ from ..core.synthesize import (
     synthesize_helper,
     text_to_spec_synthesis,
 )
-from ..synthesis_types import SynthesisBatch, Utterance
+from ..synthesis_types import SynthesisBatch, SynthesisInput, Utterance
 from .utterance_stubs import SPACE_TOKEN, make_utterance
 
 
@@ -35,7 +35,7 @@ def model(stubbed_model):
 def make_item(
     basename: str, text: str, index: int, chunk_index: int, is_last_input_chunk: bool
 ) -> dict:
-    """One chunk of input text, as prepare_data() produces"""
+    """One chunk of input text, as prepare_data() produces, split at a space"""
     return {
         "basename": basename,
         "characters": text,
@@ -44,6 +44,7 @@ def make_item(
         "index": index,
         "chunk_index": chunk_index,
         "is_last_input_chunk": is_last_input_chunk,
+        "space_after": not is_last_input_chunk,
         "duration_control": 1.0,
     }
 
@@ -231,10 +232,15 @@ class TestApiTextToSpec:
     def test_no_texts(self, api_model):
         assert list(api.text_to_spec(api_model, [])) == []
 
+    @pytest.mark.parametrize("split_text", [True, False])
     @pytest.mark.parametrize("blank", ["", "   "])
-    def test_blank_texts_are_rejected(self, api_model, blank):
-        with pytest.raises(ValueError, match=r"indices \[1\] are empty or blank"):
-            next(api.text_to_spec(api_model, [SHORT_TEXT, blank, "another one"]))
+    def test_blank_texts_are_skipped(self, api_model, blank, split_text):
+        texts = [SHORT_TEXT, blank, "another one"]
+        batches = api.text_to_spec(api_model, texts, split_text=split_text)
+        assert [u.index for u in api.unbatch(batches)] == [0, 2]
+
+    def test_only_blank_texts(self, api_model):
+        assert list(api.text_to_spec(api_model, ["", "  "])) == []
 
     @pytest.mark.parametrize("split_text, n_chunks", [(True, 3), (False, 1), (None, 1)])
     def test_split_text(self, api_model, split_text, n_chunks):
@@ -359,6 +365,46 @@ class TestApiCombineChunks:
             [a.durations.tolist(), b.durations.tolist()], 0
         )
         assert combined.spec.shape == (80, 6)
+
+    def test_space_only_where_the_text_had_one(self):
+        """A chunk cut in the middle of a word is joined to the next without a
+        space, in the text, the basename and the tokens"""
+        a = make_utterance("abc", 0, 0, False, space_after=False, n_frames=3)
+        b = make_utterance("def", 0, 1, False, space_after=True, n_frames=3)
+        c = make_utterance("ghi", 0, 2, True, n_frames=3)
+        (combined,) = api.combine_chunks([a, b, c])
+        assert combined.text == "abcdef ghi"
+        assert combined.basename == "abcdef-ghi"
+        assert not combined.space_after
+        assert combined.tokens.tolist() == (
+            a.tokens.tolist() + b.tokens.tolist() + [SPACE_TOKEN] + c.tokens.tolist()
+        )
+        assert combined.durations.tolist() == (
+            a.durations.tolist() + b.durations.tolist() + [0] + c.durations.tolist()
+        )
+        assert combined.spec.shape == (80, 9)
+
+    def test_rejoins_text_cut_in_a_word(self, api_model):
+        """From text_to_spec() to combine_chunks(), a text cut at max_length in the
+        middle of a word comes back as it was"""
+        # Without j, q and z, which the stubbed model has no symbols for
+        text = "abcdefghik lmnoprstuv wxyab"
+        batches = api.text_to_spec(
+            api_model, text, split_text=True, desired_length=5, max_length=10
+        )
+        chunks = list(api.unbatch(batches))
+        assert [(c.text, c.space_after) for c in chunks] == [
+            ("abcdefghik", True),
+            ("lmnoprstu", False),
+            ("v wxyab", False),
+        ]
+        (combined,) = api.combine_chunks(chunks)
+        assert combined.text == text
+        assert combined.basename == truncate_basename(slugify(text))
+        decoded = "".join(
+            api_model.text_processor.decode_tokens(combined.tokens.tolist(), None)
+        )
+        assert decoded == text
 
     def test_yields_as_soon_as_a_text_is_complete(self):
         consumed = []
@@ -514,6 +560,78 @@ class TestApiWriteToFiles:
         utterances = self.utterances(api_model, [SHORT_TEXT])
         with pytest.raises(ValueError, match="vocoder"):
             list(api.write_to_files(utterances, api_model, tmp_path, ["wav"]))
+
+
+class TestApiSynthesize:
+    def test_matches_pipeline(self, api_model, vocoder):
+        texts = [SHORT_TEXT, "", LONG_TEXT]
+        batches = api.text_to_spec(api_model, texts, batch_size=2, **CHUNKING)
+        expected = list(
+            api.combine_chunks(api.unbatch(api.spec_to_wav(batches, vocoder)))
+        )
+        utterances = list(
+            api.synthesize(api_model, texts, vocoder=vocoder, batch_size=2, **CHUNKING)
+        )
+        assert [u.index for u in utterances] == [0, 2]
+        for u, e in zip(utterances, expected, strict=True):
+            assert u.text == e.text
+            assert torch.equal(u.spec, e.spec)
+            assert u.wav is not None and e.wav is not None
+            assert torch.equal(u.wav, e.wav)
+
+    def test_no_wav_without_vocoder(self, api_model):
+        (utterance,) = api.synthesize(api_model, SHORT_TEXT)
+        assert utterance.wav is None
+
+
+class TestApiSynthesisInput:
+    @pytest.fixture()
+    def two_voice_model(self, api_model):
+        """api_model with a second speaker and language, "other", which has no
+        chunking boundaries"""
+        api_model.speaker2id = {"default": 0, "other": 1}
+        api_model.lang2id = {"default": 0, "other": 1}
+        return api_model
+
+    def test_text_settings_override_defaults(self, two_voice_model):
+        texts = [
+            SynthesisInput(SHORT_TEXT, speaker="default", language="default"),
+            SHORT_TEXT,
+            SynthesisInput(SHORT_TEXT, basename="my-name"),
+        ]
+        utterances = api.synthesize(
+            two_voice_model, texts, default_speaker="other", default_language="other"
+        )
+        slug = truncate_basename(slugify(SHORT_TEXT))
+        assert [(u.speaker, u.language, u.basename) for u in utterances] == [
+            ("default", "default", slug),
+            ("other", "other", slug),
+            ("other", "other", "my-name"),
+        ]
+
+    def test_single_input(self, api_model):
+        (utterance,) = api.synthesize(api_model, SynthesisInput(SHORT_TEXT))
+        assert utterance.text == SHORT_TEXT
+
+    def test_basename_of_chunked_text(self, api_model):
+        text = SynthesisInput(LONG_TEXT, basename="my-name")
+        chunks = list(api.unbatch(api.text_to_spec(api_model, text, **CHUNKING)))
+        assert len(chunks) == 3
+        assert all(c.basename == "my-name" for c in chunks)
+        (combined,) = api.combine_chunks(chunks)
+        assert combined.basename == "my-name"
+
+    def test_chunked_by_its_language(self, two_voice_model):
+        texts = [LONG_TEXT, SynthesisInput(LONG_TEXT, language="other")]
+        by_index: dict[int, list[str]] = {}
+        for u in api.unbatch(api.text_to_spec(two_voice_model, texts, **CHUNKING)):
+            by_index.setdefault(u.index, []).append(u.text)
+        assert by_index[0] == [
+            "This is chunk one.",
+            "This is chunk two.",
+            "This is chunk three.",
+        ]
+        assert by_index[1] != by_index[0]  # no boundaries for "other"
 
 
 class TestApiSynthesizeToFiles:

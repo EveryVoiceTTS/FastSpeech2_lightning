@@ -1,8 +1,9 @@
+import functools
 import math
 import sys
 import textwrap
 from collections import Counter
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
@@ -12,7 +13,7 @@ from everyvoice.config.type_definitions import (
     SynthesizeOutputFormats,
     TargetTrainingTextRepresentationLevel,
 )
-from everyvoice.text.textsplit import chunk_text, resolve_split_params
+from everyvoice.text.textsplit import chunk_text_with_spacing, resolve_split_params
 from everyvoice.utils import check_file_not_empty, slugify, truncate_basename
 
 if TYPE_CHECKING:
@@ -28,7 +29,7 @@ if TYPE_CHECKING:
 
     from ..model import FastSpeech2, FastSpeech2Config
     from ..prediction_writers import OutputWriter, UtteranceWriter
-    from ..synthesis_types import SynthesisBatch, Utterance
+    from ..synthesis_types import SynthesisBatch, SynthesisInput, Utterance
 
 
 def validate_data_keys_with_model_keys(
@@ -134,6 +135,96 @@ def get_text_split_params(
     )
 
 
+def split_into_chunks(
+    text: str,
+    split_text: bool,
+    split_params: tuple[int, int, str, str],
+    where: str,
+) -> list[tuple[str, bool]]:
+    """Chunk text if split_text is set.
+
+    Returns: a (chunk, space_after) pair for each chunk, where space_after says
+        whether text had whitespace between this chunk and the next one
+
+    An empty or blank text gives no chunks.
+    """
+    if not text.strip():
+        logger.info(f"Skipping {where}: it is empty or blank.")
+        return []
+    if not split_text:
+        return [(text, False)]
+    chunks = chunk_text_with_spacing(text, *split_params)
+    if not chunks:
+        # Contiguous slices of text, so no space between them
+        text = text.strip()
+        _desired_length, max_length, _strong, _weak = split_params
+        chunks = [
+            (text[start : start + max_length], False)
+            for start in range(0, len(text), max_length)
+        ]
+    return chunks
+
+
+def chunk_inputs(
+    inputs: Iterable["SynthesisInput"],
+    model: "FastSpeech2",
+    text_representation: DatasetTextRepresentation,
+    default_language: str | None,
+    default_speaker: str | None,
+    split_text: bool | None = None,
+    desired_length: int | None = None,
+    max_length: int | None = None,
+    where: Callable[[int], str] = lambda index: f"text {index}",
+) -> list[dict[str, Any]]:
+    """Chunk each input, giving one item to synthesize per chunk.
+
+    Each item has "index" (the position of its input), "chunk_index" (its
+    position among that input's chunks) and "space_after" (whether the input had
+    whitespace after it). An input's speaker, language and basename override the
+    defaults; each input is chunked by its language. Empty or blank texts are
+    skipped, and logged, naming them with where(index).
+    See get_text_split_params() for split_text, desired_length and max_length.
+    """
+
+    @functools.cache
+    def split_params_for(
+        language: str | None,
+    ) -> tuple[bool, tuple[int, int, str, str]]:
+        return get_text_split_params(
+            model,
+            language,
+            text_representation,
+            split_text=split_text,
+            desired_length=desired_length,
+            max_length=max_length,
+        )
+
+    data = []
+    for index, text in enumerate(inputs):
+        language = text.language or default_language
+        # Chunk longer texts, for better longform audio synthesis
+        chunks = split_into_chunks(text.text, *split_params_for(language), where(index))
+        for i, (chunk, space_after) in enumerate(chunks):
+            data.append(
+                {
+                    "basename": text.basename or truncate_basename(slugify(chunk)),
+                    text_representation.value: chunk,
+                    "language": language,
+                    "speaker": text.speaker or default_speaker,
+                    "is_last_input_chunk": (i == len(chunks) - 1),
+                    "index": index,
+                    "chunk_index": i,
+                    "space_after": space_after,
+                }
+            )
+        if chunks:
+            print(
+                f"Processing text: {[chunk for chunk, _ in chunks]}",
+                file=sys.stderr,
+            )
+    return data
+
+
 def load_data_from_filelist(
     filelist: Path,
     model: "FastSpeech2",
@@ -148,8 +239,9 @@ def load_data_from_filelist(
 ):
     """Load and chunk the utterances in filelist.
 
-    Each chunk gets "index" (the row or line number in filelist, counting from 0)
-    and "chunk_index" (its position within that text).
+    Each chunk gets "index" (the row or line number in filelist, counting from 0),
+    "chunk_index" (its position within that text) and "space_after" (whether the
+    text had whitespace after it). Empty or blank texts are skipped, and logged.
     See get_text_split_params() for split_text, desired_length and max_length.
     """
     if default_language is None:
@@ -157,43 +249,38 @@ def load_data_from_filelist(
     if default_speaker is None:
         default_speaker = next(iter(model.speaker2id.keys()), None)
 
-    split_text, split_params = get_text_split_params(
-        model,
-        language or default_language,
-        text_representation,
+    from ..synthesis_types import SynthesisInput
+
+    chunk_kwargs: dict[str, Any] = dict(
+        model=model,
+        text_representation=text_representation,
         split_text=split_text,
         desired_length=desired_length,
         max_length=max_length,
     )
-
     try:
-        data = []
-        for index, d in enumerate(model.config.training.filelist_loader(filelist)):
-            # Chunk longer texts, for better longform audio synthesis
-            line = d[text_representation.value]
-            chunks = chunk_text(line, *split_params) if split_text else [line]
-            for i, chunk in enumerate(chunks):
-                data.append(
-                    {
-                        "basename": d.get(
-                            "basename",
-                            truncate_basename(slugify(chunk)),
-                        ),  # Only truncate the basename if the basename doesn't already exist in the filelist.
-                        text_representation.value: chunk,
-                        "language": language or d.get("language", default_language),
-                        "speaker": speaker or d.get("speaker", default_speaker),
-                        "is_last_input_chunk": (i == len(chunks) - 1),
-                        "index": index,
-                        "chunk_index": i,
-                    }
-                )
-
-            print(f"Processing text: {chunks}", file=sys.stderr)
-
-        if not data:
-            # If there is no data, it means we had a one-line input file. Raise KeyError
-            # so we enter the except block below and read it as a plain text file.
+        rows = model.config.training.filelist_loader(filelist)
+        if not rows:
+            # If there are no rows, it means we had a one-line input file. Raise
+            # KeyError so we enter the except block below and read it as a plain
+            # text file. (Rows that are all blank are not a reason to do so.)
             raise KeyError
+        inputs = [
+            SynthesisInput(
+                d[text_representation.value] or "",
+                speaker=speaker or d.get("speaker"),
+                language=language or d.get("language"),
+                basename=d.get("basename"),
+            )
+            for d in rows
+        ]
+        return chunk_inputs(
+            inputs,
+            default_language=default_language,
+            default_speaker=default_speaker,
+            where=lambda index: f"text {index} of {filelist}",
+            **chunk_kwargs,
+        )
     except KeyError:
         # TODO: Errors should have better formatting:
         #       https://github.com/EveryVoiceTTS/FastSpeech2_lightning/issues/26
@@ -211,25 +298,14 @@ def load_data_from_filelist(
             Your filelist did not contain the correct keys so we will assume it is in the plain text format.
             Text can either be defined as 'characters' or 'phones'.
             """))
-        data = []
         with open(filelist, encoding="utf8") as file:
-            for index, line in enumerate(file):
-                # Chunk longer texts, for better longform audio synthesis
-                chunks = chunk_text(line, *split_params) if split_text else [line]
-                for i, chunk in enumerate(chunks):
-                    data.append(
-                        {
-                            "basename": truncate_basename(slugify(chunk.strip())),
-                            text_representation.value: chunk.strip(),
-                            "language": language or default_language,
-                            "speaker": speaker or default_speaker,
-                            "is_last_input_chunk": (i == len(chunks) - 1),
-                            "index": index,
-                            "chunk_index": i,
-                        }
-                    )
-                print(f"Processing text: {chunks}", file=sys.stderr)
-    return data
+            return chunk_inputs(
+                (SynthesisInput(line.strip()) for line in file),
+                default_language=language or default_language,
+                default_speaker=speaker or default_speaker,
+                where=lambda index: f"text {index} of {filelist} (line {index + 1})",
+                **chunk_kwargs,
+            )
 
 
 def combine_filelist_data(*filelists: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -251,7 +327,7 @@ def combine_filelist_data(*filelists: list[dict[str, Any]]) -> list[dict[str, An
 
 
 def prepare_data(
-    texts: Optional[list[str]],
+    texts: Optional[Iterable["str | SynthesisInput"]],
     language: str | None,
     speaker: str | None,
     filelist: Path | None,
@@ -265,9 +341,16 @@ def prepare_data(
     """Build the list of items to synthesize, one per chunk of input text.
 
     Each item has "index", the position of its text in texts (or its row or line
-    in filelist), and "chunk_index", its position among that text's chunks.
+    in filelist), "chunk_index", its position among that text's chunks, and
+    "space_after", whether the text had whitespace after this chunk.
+    Empty or blank texts are skipped, and logged: no item has their index.
     See get_text_split_params() for split_text, desired_length and max_length.
+
+    The speaker and language of a SynthesisInput in texts override speaker and
+    language, while those of filelist rows don't.
     """
+    from ..synthesis_types import SynthesisInput
+
     data: list[dict[str, Any]]
     # NOTE: The wizard adds a default speaker=`default` to the data.
     # It also asks for a language that the user choses from a list which then becomes the default lanaguage, like `und`.
@@ -278,32 +361,18 @@ def prepare_data(
     split_kwargs: dict[str, Any] = dict(
         split_text=split_text, desired_length=desired_length, max_length=max_length
     )
-    split_text, split_params = get_text_split_params(
-        model, language or DEFAULT_LANGUAGE, text_representation, **split_kwargs
-    )
 
     if (texts and filelist) or (not texts and not filelist):
         raise ValueError("Provide exactly one of filelist or texts")
     if texts:
-        data = []
-        for index, text in enumerate(texts):
-            # Chunk longer texts, for better longform audio synthesis
-            chunks = chunk_text(text, *split_params) if split_text else [text]
-            for i, chunk in enumerate(chunks):
-                data.append(
-                    {
-                        "basename": truncate_basename(slugify(chunk)),
-                        text_representation.value: chunk,
-                        "language": language or DEFAULT_LANGUAGE,
-                        "speaker": speaker or DEFAULT_SPEAKER,
-                        "is_last_input_chunk": (
-                            i == len(chunks) - 1
-                        ),  # True if end of a text_input, False otherwise
-                        "index": index,
-                        "chunk_index": i,
-                    }
-                )
-            print(f"Processing text: {chunks}", file=sys.stderr)
+        data = chunk_inputs(
+            (SynthesisInput(t) if isinstance(t, str) else t for t in texts),
+            model,
+            text_representation,
+            default_language=language or DEFAULT_LANGUAGE,
+            default_speaker=speaker or DEFAULT_SPEAKER,
+            **split_kwargs,
+        )
     else:
         assert isinstance(filelist, Path)
         data = load_data_from_filelist(
@@ -486,7 +555,6 @@ def spec_to_wav_batch(
     specs: "torch.Tensor",
     frame_lens: "torch.Tensor",
     vocoder: "HiFiGAN | HiFiGANGenerator",
-    vocoder_config: "HiFiGANConfig",
 ) -> tuple["torch.Tensor", "torch.Tensor", int]:
     """Generate the waveforms of a padded batch of spectrograms.
 
@@ -495,7 +563,6 @@ def spec_to_wav_batch(
             output by the text-to-spec model
         frame_lens: the number of frames of each spectrogram, [B]
         vocoder: the spec-to-wav model
-        vocoder_config: its configuration, normally vocoder.config
 
     Returns: (wavs, wav_lens, sample_rate), where wavs is [B, C (channels),
         T (samples)], still padded, on the CPU, and wav_lens is the number of
@@ -505,7 +572,7 @@ def spec_to_wav_batch(
         synthesize_data,
     )
 
-    wavs, sample_rate = synthesize_data(specs.transpose(1, 2), vocoder, vocoder_config)
+    wavs, sample_rate = synthesize_data(specs.transpose(1, 2), vocoder)
     assert (
         wavs.ndim == 3
     ), f"The generated audio did not contain 3 dimensions. First dimension should be B(atch) and the second dimension should be C(hannels) and third dimension should be T(ime) in samples. Got {wavs.shape} instead."
@@ -513,7 +580,7 @@ def spec_to_wav_batch(
         0
     ), f"You provided {specs.size(0)} utterances, but {wavs.shape[0]} audio files were synthesized instead."
 
-    wav_lens = frame_lens.cpu() * get_output_hop_size(vocoder_config)
+    wav_lens = frame_lens.cpu() * get_output_hop_size(vocoder.config)
     return wavs, wav_lens, sample_rate
 
 
@@ -540,7 +607,6 @@ def spec_to_wav_synthesis(
             synthesis_batch.outputs[synthesis_batch.output_key],
             synthesis_batch.outputs["tgt_lens"],
             vocoder,
-            vocoder.config,
         )
         yield dataclasses.replace(
             synthesis_batch, wavs=wavs, wav_lens=wav_lens, sample_rate=sample_rate
@@ -581,6 +647,7 @@ def unbatch_synthesis(
                 index=int(batch["index"][i]),
                 chunk_index=int(batch["chunk_index"][i]),
                 is_last_chunk=bool(batch["is_last_input_chunk"][i]),
+                space_after=bool(batch["space_after"][i]),
                 text=batch["raw_text"][i],
                 basename=batch["basename"][i],
                 speaker=batch["speaker"][i],
@@ -607,13 +674,14 @@ def combine_utterance_chunks(
 
     Each combined Utterance is yielded as soon as its last chunk comes in:
     - its spec and wav (if the chunks have one) are its chunks' concatenated;
-    - its text is their texts joined with single spaces (chunking strips the
-      whitespace between chunks);
+    - its text is their texts joined back as in the input text: with a single
+      space after the chunks that were followed by a space in the input;
     - likewise, its tokens are their tokens joined with space_token, whose
-      duration is 0 frames;
+      duration is 0 frames, after the chunks whose space_after is set;
     - its basename is the one shared by all chunks, or else a slug of its text,
       as the output writers do;
-    - it has chunk_index 0 and is_last_chunk True, like a text that was not split.
+    - it has chunk_index 0, is_last_chunk True and space_after False, like a text
+      that was not split.
     A text with a single chunk is yielded as is.
 
     Args:
@@ -635,19 +703,26 @@ def combine_utterance_chunks(
         wavs = [chunk.wav for chunk in chunks if chunk.wav is not None]
 
         def join_tensors(tensors: list[torch.Tensor], separator: int) -> torch.Tensor:
-            """Concatenate tensors, with separator between consecutive ones"""
+            """Concatenate the chunks' tensors, with separator after the chunks
+            followed by a space"""
             sep = torch.tensor(
                 [separator], dtype=tensors[0].dtype, device=tensors[0].device
             )
-            pieces = [tensors[0]]
-            for tensor in tensors[1:]:
-                pieces += [sep, tensor]
+            pieces = []
+            for chunk, tensor in zip(chunks, tensors):
+                pieces.append(tensor)
+                if chunk.space_after and chunk is not chunks[-1]:
+                    pieces.append(sep)
             return torch.cat(pieces)
 
-        text = " ".join(chunk.text for chunk in chunks)
+        text = "".join(
+            chunk.text + (" " if chunk.space_after else "") for chunk in chunks[:-1]
+        )
+        text += chunks[-1].text
         return dataclasses.replace(
             first,
             is_last_chunk=True,
+            space_after=False,
             text=text,
             basename=resolve_chunked_basename(
                 [chunk.basename for chunk in chunks], text
@@ -713,7 +788,7 @@ def write_utterances(
 
 def synthesize_helper(
     model: "FastSpeech2",
-    texts: Optional[list[str]],
+    texts: Optional[Iterable[str]],
     language: Optional[str],
     speaker: Optional[str],
     duration_control: Optional[float],

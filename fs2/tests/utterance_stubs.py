@@ -22,6 +22,7 @@ def make_utterance(
     chunk_index: int = 0,
     is_last_chunk: bool = True,
     *,
+    space_after: bool | None = None,
     basename: str | None = None,
     speaker: str = "default",
     language: str = "default",
@@ -29,6 +30,8 @@ def make_utterance(
 ) -> Utterance:
     """A synthesized text, or chunk of text, as unbatch() yields.
 
+    By default, a chunk other than the last has space_after set, as when the
+    text was split at a boundary.
     By default, its basename is its slugified text, as prepare_data() makes it.
     Its spec is n_frames frames of 80 mel bands of ones; its tokens, from
     TEXT_PROCESSOR, share the frames; and its wav is silence, HOP_SIZE samples
@@ -41,6 +44,7 @@ def make_utterance(
         index=index,
         chunk_index=chunk_index,
         is_last_chunk=is_last_chunk,
+        space_after=not is_last_chunk if space_after is None else space_after,
         text=text,
         basename=basename or truncate_basename(slugify(text)),
         speaker=speaker,

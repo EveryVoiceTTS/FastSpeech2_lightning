@@ -1,36 +1,21 @@
-"""
-Programmatic API to the EveryVoice FastSpeech2_lightning module
+"""The fs2 API: for use and documentation, see everyvoice.api.fs2"""
 
-This API is intended for use as a stand-alone script or a Jupyter notebook or a
-service like HuggingFace.
-
-Before using this API, you must have prepared your data and configuration files using
-the EveryVoice new-project wizard:
-
-    everyvoice new-project
-
-From there, you can start using the API, which largely parallels the CLI
-
-from everyvoice.model.feature_prediction.FastSpeech2_lightning.fs2 import api
-# preprocess and train
-config = api.load_config("config/everyvoice-text-to-spec.yaml")
-api.preprocess(config)
-api.train(config)
-
-# load models
-model_path = "logs_and_checkpoints/FeaturePredictionExperiment/base/checkpoints/last.ckpt"
-model = api.load_model(model_path)
-from everyvoice.model.vocoder.HiFiGAN_iSTFT_lightning.hfgl import api as hfgl_api
-vocoder_path = "logs_and_checkpoints/VocoderExperiment/base/checkpoints/last.ckpt"
-vocoder = hfgl_api.load_model(vocoder_path)
-
-# synthesize via the single-function wrapper
-texts = ["utterance 1", "utturance 2"]
-api.synthesize_to_files(model, texts, "output_dir", ["wav"], vocoder=vocoder, )
-
-# synthesize step by step (lets you control what you want)
-# copy the body of synthesize_to_files and adjust it to your needs
-"""
+__all__ = [
+    "load_config",
+    "preprocess",
+    "train",
+    "load_model",
+    "synthesize",
+    "synthesize_to_files",
+    "text_to_spec",
+    "spec_to_wav",
+    "unbatch",
+    "combine_chunks",
+    "write_to_files",
+    "SynthesisInput",
+    "SynthesisBatch",
+    "Utterance",
+]
 
 import multiprocessing as mp
 from collections.abc import Iterable, Iterator, Sequence
@@ -44,8 +29,7 @@ from everyvoice.config.type_definitions import (
 
 from . import core
 from .config import FastSpeech2Config
-from .model import FastSpeech2
-from .synthesis_types import SynthesisBatch, Utterance
+from .synthesis_types import SynthesisBatch, SynthesisInput, Utterance
 
 if TYPE_CHECKING:
     import torch
@@ -53,6 +37,8 @@ if TYPE_CHECKING:
         HiFiGAN,
         HiFiGANGenerator,
     )
+
+    from .model import FastSpeech2
 
 
 def load_config(
@@ -107,7 +93,7 @@ def train(
     accelerator: str = "auto",
     devices: str | int = "auto",
     nodes: int = 1,
-    strategy: str = "ddp",
+    strategy: str = "auto",
     auto_resume: bool = False,
 ):
     """Train your Text-to-Spec (FastSpeech2) model
@@ -133,7 +119,7 @@ def train(
 def load_model(
     model_path: Path | str,
     accelerator: str = "auto",
-) -> FastSpeech2:
+) -> "FastSpeech2":
     """Load a FastSpeech2 model from a checkpoint, ready for generating mel specs.
 
     Its configuration is available as model.config, and the training step the
@@ -151,12 +137,82 @@ def load_model(
     )
 
 
-def text_to_spec(
-    model: FastSpeech2,
-    texts: Sequence[str] | str,
+### Synthesis pipeline -- all in one functions
+
+
+def synthesize(
+    model: "FastSpeech2",
+    texts: Iterable[str | SynthesisInput] | str | SynthesisInput,
     *,
-    language: str | None = None,
-    speaker: str | None = None,
+    vocoder: "HiFiGAN | HiFiGANGenerator | None" = None,
+    **text_to_spec_args,
+) -> Iterator[Utterance]:
+    """Synthesize texts in memory: the whole pipeline, from text_to_spec() to
+    combine_chunks(), in one call.
+
+    Args:
+        model, texts, and **text_to_spec_args: see text_to_spec()
+        vocoder: the spec-to-wav model, see everyvoice.api.hfgl.load_model();
+            None means spectrograms only
+
+    Yields: one Utterance per input text, in the order of the texts, as soon as
+        it is synthesized, with its wav if vocoder is given. Empty or blank texts
+        are skipped.
+    """
+    batches = text_to_spec(model, texts, **text_to_spec_args)
+    if vocoder is not None:
+        batches = spec_to_wav(batches, vocoder)
+    yield from combine_chunks(unbatch(batches))
+
+
+def synthesize_to_files(
+    model: "FastSpeech2",
+    texts: Iterable[str | SynthesisInput] | str | SynthesisInput,
+    output_dir: Path | str,
+    output_types: Sequence[SynthesizeOutputFormats | str],
+    *,
+    vocoder: "HiFiGAN | HiFiGANGenerator | None" = None,
+    simple_filenames: bool = False,
+    **text_to_spec_args,
+) -> None:
+    """Synthesize texts and write their files: synthesize() and write_to_files()
+    in one call.
+
+    If the need arises, this function could return the names of the files written.
+
+    Args:
+        model, texts, and **text_to_spec_args: see text_to_spec()
+        output_dir, output_types, simple_filenames: see write_to_files()
+        vocoder: the spec-to-wav model, required for "wav" and "readalong-html"
+            output
+    """
+    if needs_wavs(output_types):
+        check_vocoder(vocoder)
+    else:
+        vocoder = None  # no waveforms needed: skip vocoding
+    utterances = synthesize(model, texts, vocoder=vocoder, **text_to_spec_args)
+    written_utterances = write_to_files(
+        utterances,
+        model,
+        output_dir,
+        output_types,
+        vocoder=vocoder,
+        simple_filenames=simple_filenames,
+    )
+    # Nothing runs until the generators are iterated through
+    for _ in written_utterances:
+        pass
+
+
+### Synthesis pipeline -- component functions for fine control
+
+
+def text_to_spec(
+    model: "FastSpeech2",
+    texts: Iterable[str | SynthesisInput] | str | SynthesisInput,
+    *,
+    default_language: str | None = None,
+    default_speaker: str | None = None,
     duration_control: float = 1.0,
     text_representation: str | DatasetTextRepresentation = "characters",
     split_text: bool | None = None,
@@ -178,26 +234,29 @@ def text_to_spec(
     Args:
         model (FastSpeech2): the model to use, see load_model(); synthesis runs on
             the device the model is on, and puts the model in eval mode
-        texts (Sequence[str] | str): the utterances to synthesize, or a single one
-        language (str|None): language to use in a multilingual model
-        speaker (str|None): speaker to use in a multispeaker model
+        texts: the utterances to synthesize, or a single one; each a str, or a
+            SynthesisInput to set its own speaker, language or basename
+        default_language (str|None): the language of the texts that don't set
+            theirs, in a multilingual model
+        default_speaker (str|None): the speaker of the texts that don't set
+            theirs, in a multispeaker model
         duration_control (float): multiplies durations, so lower numbers produce
             quicker speaking rates
         text_representation: the representation of the utterances in texts
         split_text (bool|None): whether to split long texts into chunks; None means
             use the model's configuration (text.split_text)
-        desired_length, max_length (int|None): the desired and maximum chunk
-            lengths; None means use the lengths seen in the training data
+        desired_length (int|None): the desired chunk lengths; None means use the
+            average length seen in the training data
+        max_length (int|None): the maximum chunk lengths; None means use the
+            maximum length seen in the training data
         batch_size (int): how many chunks to process at once; there must be enough
             accelerator RAM to process a batch in parallel
         num_workers (int): number of worker processes to prepare the data; 0 means
             prepare it in the main process
 
-    Yields: a SynthesisBatch for each batch of up to batch_size chunks.
-
-    Raises:
-        ValueError: if a text is empty or only whitespace, since there is nothing
-            to synthesize; checked before any synthesis starts.
+    Yields: a SynthesisBatch for each batch of up to batch_size chunks. Empty or
+        blank texts are skipped, with a log message giving their index: no
+        Utterance from unbatch() will have that index.
     """
     from .core.synthesize import (
         check_text_representation,
@@ -205,23 +264,17 @@ def text_to_spec(
         text_to_spec_synthesis,
     )
 
-    if isinstance(texts, str):
+    if isinstance(texts, (str, SynthesisInput)):
         texts = [texts]
     if not texts:
         return
-    blank = [index for index, text in enumerate(texts) if not text.strip()]
-    if blank:
-        raise ValueError(
-            f"The texts at indices {blank} are empty or blank: "
-            "there is nothing to synthesize."
-        )
 
     text_representation = DatasetTextRepresentation(text_representation)
     check_text_representation(model, text_representation)
     data = prepare_data(
-        texts=list(texts),
-        language=language,
-        speaker=speaker,
+        texts=texts,
+        language=default_language,
+        speaker=default_speaker,
         filelist=None,
         model=model,
         text_representation=text_representation,
@@ -286,14 +339,17 @@ def combine_chunks(utterances: Iterable[Utterance]) -> Iterator[Utterance]:
 
     Each combined Utterance is yielded as soon as the last chunk of its text
     comes in. Its spec and wav (if the chunks have one) are its chunks'
-    concatenated; its text is its chunks' texts joined with single spaces, and
-    its tokens and durations are joined to match, with a space token lasting 0
-    frames between chunks. Texts that were not split pass through unchanged.
+    concatenated; its text is its chunks' texts joined back as in the input:
+    with a space where the input had whitespace between them.  Its tokens and
+    durations are joined to match, with a space token lasting 0 frames where the
+    text has a space between chunks.  Texts that were not split pass through
+    unchanged.
 
     Args:
         utterances: as yielded by unbatch()
 
-    Yields: one Utterance per input text, in the order of the texts.
+    Yields: one Utterance per input text, in the order of the texts, except for
+        empty or blank texts, which text_to_spec() skips.
 
     Raises:
         ValueError: if a text's chunks are missing, out of order, or interleaved
@@ -304,9 +360,24 @@ def combine_chunks(utterances: Iterable[Utterance]) -> Iterator[Utterance]:
     yield from combine_utterance_chunks(utterances)
 
 
+def needs_wavs(output_types: Sequence[SynthesizeOutputFormats | str]) -> bool:
+    """Determine if any of the specified output_types require wavs and therefore vocoding"""
+    formats = [SynthesizeOutputFormats(t) for t in output_types]
+    return (
+        SynthesizeOutputFormats.wav in formats
+        or SynthesizeOutputFormats.readalong_html in formats
+    )
+
+
+def check_vocoder(vocoder) -> None:
+    """Raise ValueError if vocoder is None--call this after checking needs_wavs()"""
+    if vocoder is None:
+        raise ValueError("Writing wav or readalong-html files requires the vocoder.")
+
+
 def write_to_files(
     utterances: Iterable[Utterance],
-    model: FastSpeech2,
+    model: "FastSpeech2",
     output_dir: Path | str,
     output_types: Sequence[SynthesizeOutputFormats | str],
     *,
@@ -341,11 +412,8 @@ def write_to_files(
     from .prediction_writers import UtteranceWriter, get_synthesis_output_writers
 
     formats = [SynthesizeOutputFormats(t) for t in output_types]
-    if vocoder is None and (
-        SynthesizeOutputFormats.wav in formats
-        or SynthesizeOutputFormats.readalong_html in formats
-    ):
-        raise ValueError("Writing wav or readalong-html files requires the vocoder.")
+    if needs_wavs(formats):
+        check_vocoder(vocoder)
     writers = get_synthesis_output_writers(
         output_types=formats,
         output_dir=Path(output_dir),
@@ -357,52 +425,13 @@ def write_to_files(
         simple_filenames=simple_filenames,
     )
     utterance_writers = [w for w in writers.values() if isinstance(w, UtteranceWriter)]
-    yield from write_utterances(utterances, utterance_writers)
-    # Only reached once utterances is exhausted, not if the iteration stops early
-    for writer in utterance_writers:
-        writer.finalize()
 
+    # create and return the generator here, so the error checking code above happens
+    # before iteration starts.
+    def generator() -> Iterator[Utterance]:
+        yield from write_utterances(utterances, utterance_writers)
+        # Only reached once utterances is exhausted, not if the iteration stops early
+        for writer in utterance_writers:
+            writer.finalize()
 
-def synthesize_to_files(
-    model: FastSpeech2,
-    texts: Sequence[str] | str,
-    output_dir: Path | str,
-    output_types: Sequence[SynthesizeOutputFormats | str],
-    *,
-    vocoder: "HiFiGAN | HiFiGANGenerator | None" = None,
-    simple_filenames: bool = False,
-    **text_to_spec_args,
-) -> None:
-    """Synthesize texts and write their files: the whole pipeline, from
-    text_to_spec() to write_to_files(), in one call.
-
-    If the need arises, this function could return the names of the files written.
-
-    This function is both a convenience wrapper for the whole synthesis pipeline
-    and a sample you can copy and modify for your needs, since it uses only
-    functions from this API.
-
-    Args:
-        model, texts, and **text_to_spec_args: see text_to_spec()
-        output_dir, output_types, simple_filenames: see write_to_files()
-        vocoder: the spec-to-wav model, required for "wav" and "readalong-html"
-            output
-    """
-    # Prepare the synthesis generators -- nothing actually happens yet here
-    prediction_batches = text_to_spec(model, texts, **text_to_spec_args)
-    if vocoder is not None:
-        prediction_batches = spec_to_wav(prediction_batches, vocoder)
-    utterances = unbatch(prediction_batches)
-    utterances = combine_chunks(utterances)
-    written_utterances = write_to_files(
-        utterances,
-        model,
-        output_dir,
-        output_types,
-        vocoder=vocoder,
-        simple_filenames=simple_filenames,
-    )
-    # The following loop actually causes the stack of generators above to do
-    # their work:
-    for _ in written_utterances:
-        pass
+    return generator()
