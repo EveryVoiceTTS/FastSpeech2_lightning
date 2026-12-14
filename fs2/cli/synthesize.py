@@ -184,6 +184,8 @@ def synthesize(  # noqa: C901
     # TODO: allow for changing of language/speaker and variance control
     from everyvoice import logger
 
+    from ..core.synthesize import load_model, needs_wavs, synthesize_helper
+
     if vocoder_path_old is not None:
         if vocoder_path is not None:
             raise typer.BadParameter(
@@ -203,10 +205,7 @@ def synthesize(  # noqa: C901
         raise typer.BadParameter("You must define either --text or --filelist")
 
     # output to .wav will require a valid spec-to-wav model
-    if (
-        SynthesizeOutputFormats.wav in output_types
-        or SynthesizeOutputFormats.readalong_html in output_types
-    ) and not vocoder_path:
+    if needs_wavs(output_types) and not vocoder_path:
         raise typer.BadParameter(
             "Missing --vocoder option, which is required when the output type includes 'wav' or 'offline-ras'."
         )
@@ -221,7 +220,6 @@ def synthesize(  # noqa: C901
         )
         from everyvoice.utils.heavy import get_device_from_accelerator
 
-        from ..core.synthesize import load_model, synthesize_helper
         from ..model import FastSpeech2  # noqa: F401
 
     output_dir.mkdir(exist_ok=True, parents=True)

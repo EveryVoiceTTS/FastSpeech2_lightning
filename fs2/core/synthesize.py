@@ -536,7 +536,7 @@ def text_to_spec_synthesis(
             outputs = model(batch, inference=True)
         yield SynthesisBatch(
             outputs=outputs,
-            batch=batch,
+            inputs=batch,
             output_key=model.output_key,
             space_token=space_token,
         )
@@ -635,7 +635,7 @@ def unbatch_synthesis(
         )
 
     for synthesis_batch in batches:
-        outputs, batch = synthesis_batch.outputs, synthesis_batch.batch
+        outputs, batch = synthesis_batch.outputs, synthesis_batch.inputs
         specs = outputs[synthesis_batch.output_key]
         wavs, wav_lens = synthesis_batch.wavs, synthesis_batch.wav_lens
         for i in range(len(synthesis_batch)):
@@ -922,7 +922,9 @@ def synthesize_helper(
             total=math.ceil(len(data) / batch_size),
         ):
             for batch_writer in batch_writers:
-                batch_writer.write_batch(synthesis_batch.outputs, synthesis_batch.batch)
+                batch_writer.write_batch(
+                    synthesis_batch.outputs, synthesis_batch.inputs
+                )
             yield synthesis_batch
 
     # Like trainer.predict() did, run the writers (including the vocoder) in
@@ -942,3 +944,12 @@ def synthesize_helper(
             writer.finalize()
 
     return model.config, writers
+
+
+def needs_wavs(output_types: Sequence[SynthesizeOutputFormats | str]) -> bool:
+    """Determine if any of the specified output_types require wavs and therefore vocoding"""
+    formats = [SynthesizeOutputFormats(t) for t in output_types]
+    return (
+        SynthesizeOutputFormats.wav in formats
+        or SynthesizeOutputFormats.readalong_html in formats
+    )

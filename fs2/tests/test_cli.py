@@ -24,9 +24,11 @@ from ..cli.check_data_heavy import check_data_from_filelist
 from ..cli.cli import app
 from ..config import FastSpeech2Config
 from ..core import synthesize as core_synthesize
-from ..core.synthesize import get_text_split_params
-from ..core.synthesize import prepare_data as prepare_synthesize_data
-from ..core.synthesize import validate_data_keys_with_model_keys
+from ..core.synthesize import (
+    get_text_split_params,
+    prepare_data,
+    validate_data_keys_with_model_keys,
+)
 from ..model import FastSpeech2
 from ..type_definitions_heavy import Stats, StatsInfo
 
@@ -159,7 +161,7 @@ class TestPrepareSynthesizeData:
         """
         Use a different language than the one provided in the filelist.
         """
-        data = prepare_synthesize_data(
+        data = prepare_data(
             texts=[],
             language="foo",
             speaker="bar",
@@ -175,7 +177,7 @@ class TestPrepareSynthesizeData:
         """
         Use a different speaker than the one provided in the filelist.
         """
-        data = prepare_synthesize_data(
+        data = prepare_data(
             texts=[],
             language="foo",
             speaker="bar",
@@ -191,7 +193,7 @@ class TestPrepareSynthesizeData:
         assert all((d["speaker"] == "bar" for d in data))
 
     def test_plain_filelist(self):
-        data = prepare_synthesize_data(
+        data = prepare_data(
             texts=[],
             language=None,
             speaker=None,
@@ -215,7 +217,7 @@ class TestPrepareSynthesizeData:
         a = "There are approximately 70 Indigenous languages spoken in Canada from 10 distinct language families."
         b = "As a consequence of the residential school system and other policies of cultural suppression, the majority of these languages now have fewer than 500 fluent speakers remaining, most of them elderly."
 
-        data = prepare_synthesize_data(
+        data = prepare_data(
             texts=[a + " " + b],
             language="foo",
             speaker="bar",
@@ -238,7 +240,7 @@ class TestPrepareSynthesizeData:
         a = "There are approximately 70 Indigenous languages spoken in Canada from 10 distinct language families."
         b = "As a consequence of the residential school system and other policies of cultural suppression, the majority of these languages now have fewer than 500 fluent speakers remaining, most of them elderly."
 
-        data = prepare_synthesize_data(
+        data = prepare_data(
             texts=[a + " " + b],
             language="foo",
             speaker="bar",
@@ -277,7 +279,7 @@ class TestPrepareSynthesizeData:
             filelist.write_text("".join(t + "\n" for t in texts), encoding="utf8")
             where = f"text 1 of {filelist} (line 2)"
         with mock.patch.object(core_synthesize, "logger") as mock_logger:
-            data = prepare_synthesize_data(
+            data = prepare_data(
                 texts=None if filelist else texts,
                 language="foo",
                 speaker="bar",
@@ -298,7 +300,7 @@ class TestPrepareSynthesizeData:
     def test_punctuation_only_texts_are_kept(self, split_text):
         """chunk_text() leaves out chunks of only punctuation, but a text of only
         punctuation is still synthesized, as when it isn't split"""
-        data = prepare_synthesize_data(
+        data = prepare_data(
             texts=["hello there", " ... ", "bye now. ..... Again"],
             language="foo",
             speaker="bar",
@@ -340,7 +342,7 @@ class TestPrepareSynthesizeData:
         elif source == "plain":
             filelist = tmp_path / "filelist.txt"
             filelist.write_text(text + "\n", encoding="utf8")
-        data = prepare_synthesize_data(
+        data = prepare_data(
             texts=None if filelist else [text],
             language="foo",
             speaker="bar",
@@ -362,7 +364,7 @@ class TestPrepareSynthesizeData:
         """Even when chunk_text() leaves it nothing, a long text is chunked,
         to bound the memory synthesis needs"""
         text = "." * 10_000
-        data = prepare_synthesize_data(
+        data = prepare_data(
             texts=[text],
             language="foo",
             speaker="bar",
@@ -390,7 +392,7 @@ class TestPrepareSynthesizeData:
         filelist.write_text(
             "basename|characters|language|speaker\nutt0||foo|bar\n", encoding="utf8"
         )
-        data = prepare_synthesize_data(
+        data = prepare_data(
             texts=None,
             language="foo",
             speaker="bar",

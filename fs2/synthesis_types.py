@@ -35,7 +35,7 @@ class SynthesisBatch:
             [B, T (frames), K (mel bands)] spectrogram batch, "tgt_lens" the
             number of frames of each item, "duration_rounded" the number of frames
             of each input token
-        batch: the model's input batch, with the metadata needed downstream:
+        inputs: the model's input batch, with the metadata needed downstream:
             "raw_text", "basename", "speaker", "language", "index",
             "chunk_index", "is_last_input_chunk", "space_after", and "src_lens",
             the number of input tokens of each item
@@ -50,7 +50,7 @@ class SynthesisBatch:
     """
 
     outputs: dict[str, Any]
-    batch: dict[str, Any]
+    inputs: dict[str, Any]
     output_key: str
     space_token: int
     wavs: "torch.Tensor | None" = None
@@ -58,7 +58,7 @@ class SynthesisBatch:
     sample_rate: int | None = None
 
     def __len__(self) -> int:
-        return len(self.batch["basename"])
+        return len(self.inputs["basename"])
 
 
 @dataclass

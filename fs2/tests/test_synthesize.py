@@ -69,8 +69,8 @@ class TestTextToSpecSynthesis:
         )
         assert not model.training
         assert len(batches) == 2
-        outputs1, batch1 = batches[0].outputs, batches[0].batch
-        outputs2, batch2 = batches[1].outputs, batches[1].batch
+        outputs1, batch1 = batches[0].outputs, batches[0].inputs
+        outputs2, batch2 = batches[1].outputs, batches[1].inputs
         assert batch1["basename"] == ["uttA", "uttA", "uttA"]
         assert batch2["basename"] == ["uttB"]
         assert outputs1[model.output_key].size(0) == 3
@@ -89,7 +89,7 @@ class TestTextToSpecSynthesis:
             # no_grad must not leak out to the code consuming the iterator
             assert torch.is_grad_enabled()
             assert_no_grad_tracking(synthesis_batch.outputs, f"batch {i} outputs")
-            assert_no_grad_tracking(synthesis_batch.batch, f"batch {i} batch")
+            assert_no_grad_tracking(synthesis_batch.inputs, f"batch {i} batch")
         assert_no_param_grads(model, "fs2 model")
 
 
@@ -227,7 +227,7 @@ class TestApiTextToSpec:
     def test_single_string(self, api_model):
         results = list(api.text_to_spec(api_model, SHORT_TEXT))
         assert len(results) == 1
-        assert results[0].batch["raw_text"] == [SHORT_TEXT]
+        assert results[0].inputs["raw_text"] == [SHORT_TEXT]
 
     def test_no_texts(self, api_model):
         assert list(api.text_to_spec(api_model, [])) == []
@@ -288,9 +288,9 @@ class TestApiUnbatch:
         specs = batch.outputs[batch.output_key]
         for i, u in enumerate(utterances):
             n_frames = int(batch.outputs["tgt_lens"][i])
-            n_tokens = int(batch.batch["src_lens"][i])
+            n_tokens = int(batch.inputs["src_lens"][i])
             assert torch.equal(u.spec, specs[i, :n_frames].transpose(0, 1))
-            assert torch.equal(u.tokens, batch.batch["text"][i, :n_tokens])
+            assert torch.equal(u.tokens, batch.inputs["text"][i, :n_tokens])
             # A copy, so an utterance doesn't keep its padded batch in memory
             assert (
                 u.spec.untyped_storage().data_ptr()

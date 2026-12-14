@@ -186,8 +186,8 @@ def synthesize_to_files(
         vocoder: the spec-to-wav model, required for "wav" and "readalong-html"
             output
     """
-    if needs_wavs(output_types):
-        check_vocoder(vocoder)
+    if core.needs_wavs(output_types):
+        _check_vocoder(vocoder)
     else:
         vocoder = None  # no waveforms needed: skip vocoding
     utterances = synthesize(model, texts, vocoder=vocoder, **text_to_spec_args)
@@ -229,7 +229,9 @@ def text_to_spec(
     different texts.
 
     Filter the result through unbatch() to get one Utterance per chunk, without
-    padding. The tensors of each batch stay on the model's device.
+    padding, and through combine_chunks() to get one Utterance per input text.
+
+    The tensors of each batch stay on the model's device.
 
     Args:
         model (FastSpeech2): the model to use, see load_model(); synthesis runs on
@@ -258,20 +260,14 @@ def text_to_spec(
         blank texts are skipped, with a log message giving their index: no
         Utterance from unbatch() will have that index.
     """
-    from .core.synthesize import (
-        check_text_representation,
-        prepare_data,
-        text_to_spec_synthesis,
-    )
-
     if isinstance(texts, (str, SynthesisInput)):
         texts = [texts]
     if not texts:
-        return
+        return iter([])  # clean handling of empty input -> empty output
 
     text_representation = DatasetTextRepresentation(text_representation)
-    check_text_representation(model, text_representation)
-    data = prepare_data(
+    core.synthesize.check_text_representation(model, text_representation)
+    data = core.synthesize.prepare_data(
         texts=texts,
         language=default_language,
         speaker=default_speaker,
@@ -283,13 +279,19 @@ def text_to_spec(
         desired_length=desired_length,
         max_length=max_length,
     )
-    yield from text_to_spec_synthesis(
-        model,
-        data,
-        model.device,
-        batch_size=batch_size,
-        num_workers=num_workers,
-    )
+
+    # The above code processes the data and does some error checking.
+    # Encapsulate the generator so the error checking happens early.
+    def generator() -> Iterator[SynthesisBatch]:
+        yield from core.synthesize.text_to_spec_synthesis(
+            model,
+            data,
+            model.device,
+            batch_size=batch_size,
+            num_workers=num_workers,
+        )
+
+    return generator()
 
 
 def spec_to_wav(
@@ -360,17 +362,8 @@ def combine_chunks(utterances: Iterable[Utterance]) -> Iterator[Utterance]:
     yield from combine_utterance_chunks(utterances)
 
 
-def needs_wavs(output_types: Sequence[SynthesizeOutputFormats | str]) -> bool:
-    """Determine if any of the specified output_types require wavs and therefore vocoding"""
-    formats = [SynthesizeOutputFormats(t) for t in output_types]
-    return (
-        SynthesizeOutputFormats.wav in formats
-        or SynthesizeOutputFormats.readalong_html in formats
-    )
-
-
-def check_vocoder(vocoder) -> None:
-    """Raise ValueError if vocoder is None--call this after checking needs_wavs()"""
+def _check_vocoder(vocoder) -> None:
+    """Raise ValueError if vocoder is None--call this after checking core.needs_wavs()"""
     if vocoder is None:
         raise ValueError("Writing wav or readalong-html files requires the vocoder.")
 
@@ -408,12 +401,11 @@ def write_to_files(
         ValueError: if an utterance is only a chunk of a text: apply
             combine_chunks() first.
     """
-    from .core.synthesize import write_utterances
     from .prediction_writers import UtteranceWriter, get_synthesis_output_writers
 
     formats = [SynthesizeOutputFormats(t) for t in output_types]
-    if needs_wavs(formats):
-        check_vocoder(vocoder)
+    if core.needs_wavs(formats):
+        _check_vocoder(vocoder)
     writers = get_synthesis_output_writers(
         output_types=formats,
         output_dir=Path(output_dir),
@@ -429,7 +421,7 @@ def write_to_files(
     # create and return the generator here, so the error checking code above happens
     # before iteration starts.
     def generator() -> Iterator[Utterance]:
-        yield from write_utterances(utterances, utterance_writers)
+        yield from core.synthesize.write_utterances(utterances, utterance_writers)
         # Only reached once utterances is exhausted, not if the iteration stops early
         for writer in utterance_writers:
             writer.finalize()
