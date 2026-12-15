@@ -1,4 +1,3 @@
-import sys
 from pathlib import Path
 from typing import Optional, cast
 
@@ -8,6 +7,7 @@ import torch
 import torchaudio
 from everyvoice import logger
 from everyvoice.config.type_definitions import TargetTrainingTextRepresentationLevel
+from everyvoice.exceptions import ModelError
 from everyvoice.model.feature_prediction.config import FeaturePredictionConfig
 from everyvoice.model.vocoder.HiFiGAN_iSTFT_lightning.hfgl.utils import (
     load_hifigan_from_checkpoint,
@@ -106,6 +106,11 @@ class FastSpeech2(pl.LightningModule):
         if stats is not None and not isinstance(stats, Stats):
             stats = Stats(**stats)
         self.config = config
+        # The global_step stored in the checkpoint this model was loaded from, or
+        # None if it wasn't loaded from a checkpoint. Not updated by further
+        # training: for the live step, use self.global_step (0 when no Trainer is
+        # attached, e.g., when loaded for synthesis).
+        self.global_step_at_load: int | None = None
         self.batch_size = config.training.batch_size
         self.text_processor = TextProcessor(
             config.text,
@@ -163,10 +168,9 @@ class FastSpeech2(pl.LightningModule):
         self.speaker_embedding = None
         if self.config.model.multispeaker:
             if len(self.speaker2id) == 0:
-                logger.error(
+                raise ModelError(
                     "Your model is multispeaker but speaker2id LookupTable is empty"
                 )
-                sys.exit(1)
             self.speaker_embedding = nn.Embedding(
                 len(self.speaker2id),
                 self.config.model.encoder.input_dim,
@@ -174,10 +178,9 @@ class FastSpeech2(pl.LightningModule):
         self.language_embedding = None
         if self.config.model.multilingual:
             if len(self.lang2id) == 0:
-                logger.error(
+                raise ModelError(
                     "Your model is multilingual but language2id LookupTable is empty"
                 )
-                sys.exit(1)
             self.language_embedding = nn.Embedding(
                 len(self.lang2id), self.config.model.encoder.input_dim
             )
@@ -295,6 +298,8 @@ class FastSpeech2(pl.LightningModule):
             "attn_hard": variance_adaptor_out["attn_hard"],
             "duration_prediction": variance_adaptor_out["duration_prediction"],
             "duration_target": variance_adaptor_out["duration_target"],
+            # Frames per input token actually used to build the output
+            "duration_rounded": variance_adaptor_out["duration_rounded"],
             "energy_prediction": variance_adaptor_out["energy_prediction"],
             "energy_target": variance_adaptor_out["energy_target"],
             "pitch_prediction": variance_adaptor_out["pitch_prediction"],
@@ -426,6 +431,7 @@ class FastSpeech2(pl.LightningModule):
         but it will fail on breaking changes to the config. We should catch those exceptions
         and handle them appropriately."""
         checkpoint = self.check_and_upgrade_checkpoint(checkpoint)
+        self.global_step_at_load = checkpoint.get("global_step")
 
         self.config = FeaturePredictionConfig.from_checkpoint_dump(
             checkpoint["hyper_parameters"]["config"]
@@ -499,10 +505,8 @@ class FastSpeech2(pl.LightningModule):
                 map_location=input_.device,
                 weights_only=True,
             )
-            vocoder_model, vocoder_config = load_hifigan_from_checkpoint(
-                vocoder_ckpt, input_.device
-            )
-            wav, sr = synthesize_data(input_, vocoder_model, vocoder_config)  # type: ignore[arg-type]
+            vocoder_model = load_hifigan_from_checkpoint(vocoder_ckpt, input_.device)
+            wav, sr = synthesize_data(input_, vocoder_model)  # type: ignore[arg-type]
 
             self.logger.experiment.add_audio(  # type: ignore[attr-defined]
                 f"copy-synthesis/wav_{batch['basename'][0]}",
@@ -579,10 +583,8 @@ class FastSpeech2(pl.LightningModule):
                 map_location=input_.device,
                 weights_only=True,
             )
-            vocoder_model, vocoder_config = load_hifigan_from_checkpoint(
-                vocoder_ckpt, input_.device
-            )
-            wav, sr = synthesize_data(input_, vocoder_model, vocoder_config)  # type: ignore[arg-type]
+            vocoder_model = load_hifigan_from_checkpoint(vocoder_ckpt, input_.device)
+            wav, sr = synthesize_data(input_, vocoder_model)  # type: ignore[arg-type]
             self.logger.experiment.add_audio(  # type: ignore[attr-defined]
                 f"pred/wav_{batch['basename'][0]}", wav, self.global_step, sr
             )

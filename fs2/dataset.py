@@ -9,7 +9,7 @@ from everyvoice.config.type_definitions import (
     TargetTrainingTextRepresentationLevel,
 )
 from everyvoice.dataloader import BaseDataModule
-from everyvoice.exceptions import InvalidConfiguration
+from everyvoice.exceptions import ConfigError
 from everyvoice.preprocessor import Preprocessor
 from everyvoice.text.lookups import LookupTable, lookuptables_from_config
 from everyvoice.text.text_processor import TextProcessor
@@ -149,7 +149,7 @@ class FastSpeechDataset(Dataset):
                     basename, speaker, language, "duration", "duration.pt"
                 )
             except FileNotFoundError as e:
-                raise InvalidConfiguration(
+                raise ConfigError(
                     "You set model.learn_alignment = false, an advanced configuration which requires providing text/audio alignments before training the text-to-spec model, but those alignments were not found."
                 ) from e
         else:
@@ -213,6 +213,11 @@ class FastSpeechDataset(Dataset):
             "is_last_input_chunk": (
                 item["is_last_input_chunk"] if self.inference else None
             ),
+            "space_after": item["space_after"] if self.inference else None,
+            # Which input text, and which chunk of it, this item is; set by
+            # prepare_data(), so None for training or hand-built inference data
+            "index": item.get("index") if self.inference else None,
+            "chunk_index": item.get("chunk_index") if self.inference else None,
         }
 
         # used when returning scores
@@ -348,35 +353,3 @@ class FastSpeech2DataModule(BaseDataModule):
             torch.save(self.train_dataset, self.train_path)
             torch.save(self.val_dataset, self.val_path)
             self.prepared = True
-
-
-class FastSpeech2SynthesisDataModule(FastSpeech2DataModule):
-    def __init__(
-        self,
-        config: FastSpeech2Config,
-        data: list[dict],
-        lang2id: LookupTable,
-        speaker2id: LookupTable,
-        inference_output_dir: Path,
-        teacher_forcing: bool = False,
-    ):
-        super().__init__(
-            config=config,
-            inference=True,
-            teacher_forcing=teacher_forcing,
-            inference_output_dir=inference_output_dir,
-        )
-        self.inference = True
-        self.data = data
-        self.collate_fn = partial(
-            self.collate_method, learn_alignment=config.model.learn_alignment
-        )
-        self.use_weighted_sampler = config.training.use_weighted_sampler
-        self.batch_size = config.training.batch_size
-        self.load_dataset(data)
-        self.predict_dataset_length = len(self.predict_dataset)
-        self.lang2id = lang2id
-        self.speaker2id = speaker2id
-
-    def load_dataset(self, data):
-        self.predict_dataset = data

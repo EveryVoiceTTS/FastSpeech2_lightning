@@ -33,6 +33,7 @@ jobs:
           git clone https://github.com/EveryVoiceTTS/EveryVoice
           cd EveryVoice
           git checkout ${{ github.ref_name }} || git checkout ${{ github.head_ref }} || true
+          git show HEAD --stat
           git submodule update --init
           cd everyvoice/model/feature_prediction/FastSpeech2_lightning
           git fetch origin ${{ github.ref }}

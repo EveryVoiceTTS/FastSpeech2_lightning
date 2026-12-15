@@ -2,8 +2,6 @@
 To run just this test: pytest path/to/test_cli.py
 """
 
-import io
-from contextlib import redirect_stderr
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
@@ -24,10 +22,13 @@ from typer.testing import CliRunner
 from ..cli.check_data import check_data_command
 from ..cli.check_data_heavy import check_data_from_filelist
 from ..cli.cli import app
-from ..cli.synthesize import get_text_split_params
-from ..cli.synthesize import prepare_data as prepare_synthesize_data
-from ..cli.synthesize import validate_data_keys_with_model_keys
 from ..config import FastSpeech2Config
+from ..core import synthesize as core_synthesize
+from ..core.synthesize import (
+    get_text_split_params,
+    prepare_data,
+    validate_data_keys_with_model_keys,
+)
 from ..model import FastSpeech2
 from ..type_definitions_heavy import Stats, StatsInfo
 
@@ -68,10 +69,10 @@ class TestSynthesize:
                     str(model),
                 ),
             )
+            assert result.exit_code != 0
             assert (
-                "Got arguments for both text and a filelist - this will only process the text."
-                " Please re-run without providing text if you want to run batch synthesis"
-                in result.output
+                "Got arguments for both --text and --filelist, which are mutually exclusive."
+                in flatten_log(result.output)
             )
 
     def test_no_filelist_nor_text(self):
@@ -79,14 +80,11 @@ class TestSynthesize:
             tmpdir = Path(tmpdir)
             model = tmpdir / "model"
             model.touch()
-            result = self.runner.invoke(
-                app,
-                (
-                    "synthesize",
-                    str(model),
-                ),
+            result = self.runner.invoke(app, ("synthesize", str(model)))
+            assert result.exit_code != 0
+            assert "You must define either --text or --filelist" in flatten_log(
+                result.output
             )
-            assert "You must define either --text or --filelist" in result.output
 
     def mock_synthesis(self, *_args, **_kwargs):
         print(_kwargs["model"].config)
@@ -103,7 +101,7 @@ class TestSynthesize:
                 with (
                     mock.patch(
                         self.__module__.replace(
-                            "tests.test_cli", "cli.synthesize.synthesize_helper"
+                            "tests.test_cli", "core.synthesize.synthesize_helper"
                         ),
                         side_effect=self.mock_synthesis,
                     ),
@@ -163,7 +161,7 @@ class TestPrepareSynthesizeData:
         """
         Use a different language than the one provided in the filelist.
         """
-        data = prepare_synthesize_data(
+        data = prepare_data(
             texts=[],
             language="foo",
             speaker="bar",
@@ -179,7 +177,7 @@ class TestPrepareSynthesizeData:
         """
         Use a different speaker than the one provided in the filelist.
         """
-        data = prepare_synthesize_data(
+        data = prepare_data(
             texts=[],
             language="foo",
             speaker="bar",
@@ -195,7 +193,7 @@ class TestPrepareSynthesizeData:
         assert all((d["speaker"] == "bar" for d in data))
 
     def test_plain_filelist(self):
-        data = prepare_synthesize_data(
+        data = prepare_data(
             texts=[],
             language=None,
             speaker=None,
@@ -219,12 +217,12 @@ class TestPrepareSynthesizeData:
         a = "There are approximately 70 Indigenous languages spoken in Canada from 10 distinct language families."
         b = "As a consequence of the residential school system and other policies of cultural suppression, the majority of these languages now have fewer than 500 fluent speakers remaining, most of them elderly."
 
-        data = prepare_synthesize_data(
+        data = prepare_data(
             texts=[a + " " + b],
             language="foo",
             speaker="bar",
             duration_control=1.0,
-            filelist=Path(),  # Does not get used in this test
+            filelist=None,
             model=MockModelForPrepare(),
             text_representation=DatasetTextRepresentation.characters,
         )
@@ -242,12 +240,12 @@ class TestPrepareSynthesizeData:
         a = "There are approximately 70 Indigenous languages spoken in Canada from 10 distinct language families."
         b = "As a consequence of the residential school system and other policies of cultural suppression, the majority of these languages now have fewer than 500 fluent speakers remaining, most of them elderly."
 
-        data = prepare_synthesize_data(
+        data = prepare_data(
             texts=[a + " " + b],
             language="foo",
             speaker="bar",
             duration_control=1.0,
-            filelist=Path(__file__).parent / "data/filelist.psv",
+            filelist=None,
             model=MockModelForPrepare(
                 text_config=TextConfig(
                     split_text=False,
@@ -259,6 +257,151 @@ class TestPrepareSynthesizeData:
         assert len(data) == 1
         assert data[0]["characters"] == a + " " + b
         assert data[0]["is_last_input_chunk"]
+
+    @pytest.mark.parametrize("split_text", [True, False])
+    @pytest.mark.parametrize("source", ["texts", "psv", "plain"])
+    @pytest.mark.parametrize("blank", ["", "   "])
+    def test_blank_texts_are_skipped(self, split_text, source, blank, tmp_path):
+        """Blank texts are skipped and logged, whether texts are split or not"""
+        texts = ["hello there", blank, "bye now"]
+        filelist = None
+        where = "text 1"
+        if source == "psv":
+            filelist = tmp_path / "filelist.psv"
+            filelist.write_text(
+                "basename|characters|language|speaker\n"
+                + "".join(f"utt{i}|{text}|foo|bar\n" for i, text in enumerate(texts)),
+                encoding="utf8",
+            )
+            where = f"text 1 of {filelist}"
+        elif source == "plain":
+            filelist = tmp_path / "filelist.txt"
+            filelist.write_text("".join(t + "\n" for t in texts), encoding="utf8")
+            where = f"text 1 of {filelist} (line 2)"
+        with mock.patch.object(core_synthesize, "logger") as mock_logger:
+            data = prepare_data(
+                texts=None if filelist else texts,
+                language="foo",
+                speaker="bar",
+                duration_control=1.0,
+                filelist=filelist,
+                model=MockModelForPrepare(),
+                text_representation=DatasetTextRepresentation.characters,
+                split_text=split_text,
+            )
+        assert [(d["index"], d["characters"]) for d in data] == [
+            (0, "hello there"),
+            (2, "bye now"),
+        ]
+        assert all(d["is_last_input_chunk"] for d in data)
+        mock_logger.info.assert_any_call(f"Skipping {where}: it is empty or blank.")
+
+    @pytest.mark.parametrize("split_text", [True, False])
+    def test_punctuation_only_texts_are_kept(self, split_text):
+        """chunk_text() leaves out chunks of only punctuation, but a text of only
+        punctuation is still synthesized, as when it isn't split"""
+        data = prepare_data(
+            texts=["hello there", " ... ", "bye now. ..... Again"],
+            language="foo",
+            speaker="bar",
+            duration_control=1.0,
+            filelist=None,
+            model=MockModelForPrepare(),
+            text_representation=DatasetTextRepresentation.characters,
+            split_text=split_text,
+            desired_length=5,
+            max_length=50,
+        )
+        texts = [(d["index"], d["characters"]) for d in data]
+        if split_text:
+            # Within a longer text, the "....." chunk is still left out
+            assert texts == [
+                (0, "hello there"),
+                (1, "..."),
+                (2, "bye now."),
+                (2, "Again"),
+            ]
+        else:
+            assert texts == [
+                (0, "hello there"),
+                (1, " ... "),
+                (2, "bye now. ..... Again"),
+            ]
+
+    @pytest.mark.parametrize("source", ["texts", "psv", "plain"])
+    def test_space_after(self, source, tmp_path):
+        """Chunks cut in the middle of a word have no space after them"""
+        text = "abcdefghij klmnopqrst uvwxyz"
+        filelist = None
+        if source == "psv":
+            filelist = tmp_path / "filelist.psv"
+            filelist.write_text(
+                f"basename|characters|language|speaker\nutt0|{text}|foo|bar\n",
+                encoding="utf8",
+            )
+        elif source == "plain":
+            filelist = tmp_path / "filelist.txt"
+            filelist.write_text(text + "\n", encoding="utf8")
+        data = prepare_data(
+            texts=None if filelist else [text],
+            language="foo",
+            speaker="bar",
+            duration_control=1.0,
+            filelist=filelist,
+            model=MockModelForPrepare(),
+            text_representation=DatasetTextRepresentation.characters,
+            split_text=True,
+            desired_length=5,
+            max_length=10,
+        )
+        assert [(d["characters"], d["space_after"]) for d in data] == [
+            ("abcdefghij", True),  # cut just before a space
+            ("klmnopqrs", False),  # cut in the middle of a word
+            ("t uvwxyz", False),  # last chunk
+        ]
+
+    def test_long_punctuation_only_text_is_chunked(self):
+        """Even when chunk_text() leaves it nothing, a long text is chunked,
+        to bound the memory synthesis needs"""
+        text = "." * 10_000
+        data = prepare_data(
+            texts=[text],
+            language="foo",
+            speaker="bar",
+            duration_control=1.0,
+            filelist=None,
+            model=MockModelForPrepare(),
+            text_representation=DatasetTextRepresentation.characters,
+            split_text=True,
+            desired_length=100,
+            max_length=200,
+        )
+        chunks = [d["characters"] for d in data]
+        assert len(chunks) == 50
+        assert all(len(chunk) == 200 for chunk in chunks)
+        assert "".join(chunks) == text
+        assert [d["chunk_index"] for d in data] == list(range(50))
+        assert [d["is_last_input_chunk"] for d in data] == [False] * 49 + [True]
+        # Contiguous slices of the text: no space between them
+        assert not any(d["space_after"] for d in data)
+
+    def test_all_blank_psv_filelist(self, tmp_path):
+        """A PSV filelist whose rows are all blank is not read as plain text,
+        which would synthesize its header line"""
+        filelist = tmp_path / "filelist.psv"
+        filelist.write_text(
+            "basename|characters|language|speaker\nutt0||foo|bar\n", encoding="utf8"
+        )
+        data = prepare_data(
+            texts=None,
+            language="foo",
+            speaker="bar",
+            duration_control=1.0,
+            filelist=filelist,
+            model=MockModelForPrepare(),
+            text_representation=DatasetTextRepresentation.characters,
+        )
+        assert data == []
 
     def test_get_text_split_params(self):
         """
@@ -309,6 +452,50 @@ class TestPrepareSynthesizeData:
         assert strong_boundaries == "‽"
         assert weak_boundaries == ":?"
 
+        # Missing length stats for the requested representation: use the defaults
+        model.stats = stats.model_copy(update={"character_length": None})
+        split_text, split_params = get_text_split_params(
+            model, language="eng", text_representation="characters"
+        )
+        assert split_text
+        assert split_params[:2] == (100, 200)
+
+        # No stats at all: use the defaults too
+        model.stats = None
+        split_text, split_params = get_text_split_params(
+            model, language="eng", text_representation="phones"
+        )
+        assert split_text
+        assert split_params[:2] == (100, 200)
+
+        # Lengths given by the caller override the stats
+        model.stats = stats
+        split_text, split_params = get_text_split_params(
+            model,
+            language="eng",
+            text_representation="phones",
+            desired_length=7,
+            max_length=9,
+        )
+        assert split_text
+        assert split_params == (7, 9, "‽", ":?")
+
+        # split_text given by the caller overrides the config, both ways
+        split_text, _ = get_text_split_params(
+            model, language="eng", text_representation="phones", split_text=False
+        )
+        assert not split_text
+        model.config.text.split_text = False
+        split_text, split_params = get_text_split_params(
+            model, language="eng", text_representation="phones"
+        )
+        assert not split_text
+        split_text, split_params = get_text_split_params(
+            model, language="eng", text_representation="phones", split_text=True
+        )
+        assert split_text
+        assert split_params == (3, 5, "‽", ":?")
+
 
 class TestValidateDataWithModel:
     """
@@ -323,30 +510,27 @@ class TestValidateDataWithModel:
         config = FastSpeech2Config(contact=CONTACT)
         config.model.multilingual = True
         model_languages = {"L1", "L2"}
-        f = io.StringIO()
-        with pytest.raises(SystemExit), redirect_stderr(f):
+        with pytest.raises(
+            ValueError,
+            match=f"You provided {set((language,))} which is not a language supported by the model {model_languages}.",
+        ):
             validate_data_keys_with_model_keys(
                 data_keys={language},
                 model_keys=model_languages,
                 key="language",
                 multi=bool(model_languages),
             )
-        assert (
-            f"You provided {set((language,))} which is not a language supported by the model {model_languages}."
-            in f.getvalue()
-        )
         language_two = "ALSO_UNSUPPORTED"
-        with pytest.raises(SystemExit), redirect_stderr(f):
+        with pytest.raises(
+            ValueError,
+            match=f"You provided {set((language, language_two))} which are not languages that are supported by the model {model_languages}.",
+        ):
             validate_data_keys_with_model_keys(
                 data_keys={language, language_two},
                 model_keys=model_languages,
                 key="language",
                 multi=bool(model_languages),
             )
-        assert (
-            f"You provided {set((language, language_two))} which are not languages that are supported by the model {model_languages}."
-            in f.getvalue()
-        )
 
     def test_not_multilingual_with_language(self):
         """
@@ -356,15 +540,15 @@ class TestValidateDataWithModel:
         config = FastSpeech2Config(contact=CONTACT)
         config.model.multilingual = False
         model_languages = set()
-        f = io.StringIO()
-        with pytest.raises(SystemExit), redirect_stderr(f):
+        with pytest.raises(
+            ValueError, match="The current model doesn't support multiple languages"
+        ):
             validate_data_keys_with_model_keys(
                 data_keys={language},
                 model_keys=model_languages,
                 key="language",
                 multi=bool(model_languages),
             )
-        assert "The current model doesn't support multiple languages" in f.getvalue()
 
     def test_multispeaker_invalid_speaker(self):
         """
@@ -374,18 +558,16 @@ class TestValidateDataWithModel:
         config = FastSpeech2Config(contact=CONTACT)
         config.model.multispeaker = True
         model_speakers = {"S1", "S2"}
-        f = io.StringIO()
-        with pytest.raises(SystemExit), redirect_stderr(f):
+        with pytest.raises(
+            ValueError,
+            match=f"You provided {set((speaker,))} which is not a speaker supported by the model {model_speakers}.",
+        ):
             validate_data_keys_with_model_keys(
                 data_keys={speaker},
                 model_keys=model_speakers,
                 key="speaker",
                 multi=bool(model_speakers),
             )
-        assert (
-            f"You provided {set((speaker,))} which is not a speaker supported by the model {model_speakers}."
-            in f.getvalue()
-        )
 
     def test_not_multispeaker_with_speaker(self):
         """
@@ -395,15 +577,15 @@ class TestValidateDataWithModel:
         config = FastSpeech2Config(contact=CONTACT)
         config.model.multispeaker = False
         model_speakers = set()
-        f = io.StringIO()
-        with pytest.raises(SystemExit), redirect_stderr(f):
+        with pytest.raises(
+            ValueError, match="The current model doesn't support multiple speakers"
+        ):
             validate_data_keys_with_model_keys(
                 data_keys={speaker},
                 model_keys=model_speakers,
                 key="speaker",
                 multi=bool(model_speakers),
             )
-        assert "The current model doesn't support multiple speakers" in f.getvalue()
 
 
 class TestCheckData(PreprocessedAudioFixture):

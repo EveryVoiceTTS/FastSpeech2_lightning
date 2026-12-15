@@ -1,41 +1,36 @@
+import sys
+
+import typer
 from everyvoice.base_cli.interfaces import train_base_command_interface
-from everyvoice.utils import spinner
+from everyvoice.exceptions import EveryVoiceError
+from loguru import logger
 from merge_args import merge_args
+
+from .. import core
 
 
 @merge_args(train_base_command_interface)
 def train(**kwargs):
-    with spinner():
-        import json
+    """Train your Text-to-Spec (FastSpeech2) model
 
-        from everyvoice.base_cli.helpers import (
-            load_config_base_command,
-            train_base_command,
+    For example:
+
+    **fs2l train config/everyvoice-text-to-spec.yaml**
+    """
+
+    debug = kwargs.pop("debug")
+    try:
+        config = core.load_config(
+            config_args=kwargs.pop("config_args"),
+            config_file=kwargs.pop("config_file"),
         )
-        from everyvoice.text.lookups import lookuptables_from_config
-
-        from ..config import FastSpeech2Config
-        from ..dataset import FastSpeech2DataModule
-        from ..model import FastSpeech2
-        from ..type_definitions_heavy import Stats
-
-    config_args = kwargs["config_args"]
-    config_file = kwargs["config_file"]
-    config = load_config_base_command(FastSpeech2Config, config_args, config_file)
-    lang2id, speaker2id = lookuptables_from_config(config)
-
-    # TODO: What about when we are fine-tuning? Do the bins in the Variance Adaptor not change? https://github.com/EveryVoiceTTS/FastSpeech2_lightning/issues/28
-    with open(config.preprocessing.save_dir / "stats.json", encoding="utf8") as f:
-        stats: Stats = Stats(**json.load(f))
-
-    model_kwargs = {"lang2id": lang2id, "speaker2id": speaker2id, "stats": stats}
-
-    train_base_command(
-        model_config=FastSpeech2Config,
-        model=FastSpeech2,
-        data_module=FastSpeech2DataModule,
-        monitor="validation/total_loss",
-        gradient_clip_val=1.0,
-        model_kwargs=model_kwargs,
-        **kwargs,
-    )
+        core.train(config=config, **kwargs)
+    except typer.BadParameter as e:
+        raise e
+    except (EveryVoiceError, Exception) as e:
+        logger.error(f"{e.__class__.__name__}: {e}")
+        if debug:
+            raise e
+        else:
+            logger.info("Rerun with --debug to see the full stack trace.")
+            sys.exit(1)
