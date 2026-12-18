@@ -583,6 +583,17 @@ class TestApiSynthesize:
         (utterance,) = api.synthesize(api_model, SHORT_TEXT)
         assert utterance.wav is None
 
+    def test_duration_control_does_not_persist(self, api_model):
+        def durations(duration_control: float):
+            (u,) = api.synthesize(
+                api_model, SHORT_TEXT, duration_control=duration_control
+            )
+            return u.durations
+
+        default = durations(1.0)
+        assert not torch.equal(durations(2.0), default)
+        assert torch.equal(durations(0), default)  # 0 means the default, 1.0
+
 
 class TestApiSynthesisInput:
     @pytest.fixture()

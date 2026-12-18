@@ -196,7 +196,8 @@ class FastSpeech2(pl.LightningModule):
             dropout=config.dropout,
         )
 
-    def forward(self, batch, control=InferenceControl(), inference=False):
+    def forward(self, batch, control=None, inference=False):
+        control = InferenceControl() if control is None else control.model_copy()
         # Add duration control. TODO: currently we just take the first item of the batch
         # and update the control accordingly, but this is hacky and should be fixed
         if "duration_control" in batch and batch["duration_control"][0]:
