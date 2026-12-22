@@ -87,8 +87,10 @@ def get_text_split_params(
     Args:
         split_text: whether to split long texts into chunks; None means use the
             model's text config (text.split_text)
-        desired_length, max_length: override the chunk lengths, which otherwise
-            come from the model's length statistics, or default to 100 and 200
+        desired_length: overrides the desired chunk length, which otherwise
+            comes from the model's length statistics, or defaults to 100
+        max_length: overrides the maximum chunk length, which otherwise comes
+            from the model's length statistics, or defaults to 200
     """
     from everyvoice.config.text_config import TextConfig
 
@@ -509,7 +511,9 @@ def text_to_spec_synthesis(
         model: the text-to-spec model; it gets moved to device and set to eval mode
         data: the utterances to synthesize, as produced by prepare_data()
         device: the device to run on
-        teacher_forcing, batch_size, num_workers: see make_synthesis_dataloader()
+        teacher_forcing: see make_synthesis_dataloader()
+        batch_size: see make_synthesis_dataloader()
+        num_workers: see make_synthesis_dataloader()
 
     Yields: a SynthesisBatch of spectrograms for each batch, with the tensors left
         on device. Batches come in the order of data, which

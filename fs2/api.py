@@ -151,9 +151,11 @@ def synthesize(
     combine_chunks(), in one call.
 
     Args:
-        model, texts, and **text_to_spec_args: see text_to_spec()
+        model: see text_to_spec()
+        texts: see text_to_spec()
         vocoder: the spec-to-wav model, see everyvoice.api.hfgl.load_model();
             None means spectrograms only
+        **text_to_spec_args: see text_to_spec()
 
     Yields: one Utterance per input text, in the order of the texts, as soon as
         it is synthesized, with its wav if vocoder is given. Empty or blank texts
@@ -181,8 +183,12 @@ def synthesize_to_files(
     If the need arises, this function could return the names of the files written.
 
     Args:
-        model, texts, and **text_to_spec_args: see text_to_spec()
-        output_dir, output_types, simple_filenames: see write_to_files()
+        model: see text_to_spec()
+        texts: see text_to_spec()
+        output_dir: see write_to_files()
+        output_types: see write_to_files()
+        simple_filenames: see write_to_files()
+        **text_to_spec_args: see text_to_spec()
         vocoder: the spec-to-wav model, required for "wav" and "readalong-html"
             output
     """

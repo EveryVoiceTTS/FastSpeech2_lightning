@@ -16,7 +16,8 @@ class SynthesisInput:
 
     Attributes:
         text: the text to synthesize
-        speaker, language: None means the call's default_speaker/default_language
+        speaker: None means the call's default_speaker
+        language: None means the call's default_language
         basename: the basename of its output files; None means a slug of its text
     """
 
