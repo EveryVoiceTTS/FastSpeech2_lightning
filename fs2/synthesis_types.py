@@ -6,6 +6,8 @@ Deliberately light: torch is only imported for type checking.
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from everyvoice.synthesis import Utterance as BaseUtterance
+
 if TYPE_CHECKING:
     import torch
 
@@ -63,16 +65,12 @@ class SynthesisBatch:
 
 
 @dataclass
-class Utterance:
+class Utterance(BaseUtterance):
     """One synthesized chunk of input text, without padding.
 
+    Has all the attributes of everyvoice.synthesis.Utterance, plus:
+
     Attributes:
-        index: which input text this is a chunk of (its position in the input)
-        chunk_index: the position of this chunk within its input text
-        is_last_chunk: whether this is the last chunk of its input text
-        space_after: whether the input text had whitespace after this chunk
-        text: the text of this chunk
-        basename, speaker, language: as used to synthesize this chunk
         spec: the spectrogram, [K (mel bands), T (frames)], the same layout as the
             spec files written by EveryVoice
         tokens: the input token ids, [N (tokens)]
@@ -84,14 +82,6 @@ class Utterance:
         sample_rate: the sample rate of wav, or None
     """
 
-    index: int
-    chunk_index: int
-    is_last_chunk: bool
-    space_after: bool
-    text: str
-    basename: str
-    speaker: str
-    language: str
     spec: "torch.Tensor"
     tokens: "torch.Tensor"
     durations: "torch.Tensor"

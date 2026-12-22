@@ -695,70 +695,38 @@ def combine_utterance_chunks(
     Raises:
         ValueError: if utterances doesn't respect the conditions above.
     """
-    import dataclasses
-
     import torch
-    from everyvoice.utils import resolve_chunked_basename
+    from everyvoice.synthesis import combine_chunk_texts, group_chunks
 
-    def combine(chunks: list["Utterance"]) -> "Utterance":
-        if len(chunks) == 1:
-            return chunks[0]
-        first = chunks[0]
-        wavs = [chunk.wav for chunk in chunks if chunk.wav is not None]
-
-        def join_tensors(tensors: list[torch.Tensor], separator: int) -> torch.Tensor:
-            """Concatenate the chunks' tensors, with separator after the chunks
-            followed by a space"""
-            sep = torch.tensor(
-                [separator], dtype=tensors[0].dtype, device=tensors[0].device
-            )
-            pieces = []
-            for chunk, tensor in zip(chunks, tensors):
-                pieces.append(tensor)
-                if chunk.space_after and chunk is not chunks[-1]:
-                    pieces.append(sep)
-            return torch.cat(pieces)
-
-        text = "".join(
-            chunk.text + (" " if chunk.space_after else "") for chunk in chunks[:-1]
+    def join_tensors(
+        chunks: list["Utterance"], tensors: list[torch.Tensor], separator: int
+    ) -> torch.Tensor:
+        """Concatenate the chunks' tensors, with separator after the chunks
+        followed by a space"""
+        sep = torch.tensor(
+            [separator], dtype=tensors[0].dtype, device=tensors[0].device
         )
-        text += chunks[-1].text
-        return dataclasses.replace(
-            first,
-            is_last_chunk=True,
-            space_after=False,
-            text=text,
-            basename=resolve_chunked_basename(
-                [chunk.basename for chunk in chunks], text
-            ),
+        pieces = []
+        for chunk, tensor in zip(chunks, tensors):
+            pieces.append(tensor)
+            if chunk.space_after and chunk is not chunks[-1]:
+                pieces.append(sep)
+        return torch.cat(pieces)
+
+    for chunks in group_chunks(utterances):
+        if len(chunks) == 1:
+            yield chunks[0]
+            continue
+        wavs = [chunk.wav for chunk in chunks if chunk.wav is not None]
+        yield combine_chunk_texts(
+            chunks,
             spec=torch.cat([chunk.spec for chunk in chunks], dim=-1),
             # The space between chunks, as in text, takes no frames
-            tokens=join_tensors([chunk.tokens for chunk in chunks], first.space_token),
-            durations=join_tensors([chunk.durations for chunk in chunks], 0),
+            tokens=join_tensors(
+                chunks, [chunk.tokens for chunk in chunks], chunks[0].space_token
+            ),
+            durations=join_tensors(chunks, [chunk.durations for chunk in chunks], 0),
             wav=torch.cat(wavs, dim=-1) if len(wavs) == len(chunks) else None,
-        )
-
-    pending: list["Utterance"] = []
-    for utterance in utterances:
-        expected_chunk_index = len(pending)
-        if pending and utterance.index != pending[0].index:
-            raise ValueError(
-                f"Text {pending[0].index} is missing its last chunk: got a chunk of "
-                f"text {utterance.index} after its chunk {pending[-1].chunk_index}."
-            )
-        if utterance.chunk_index != expected_chunk_index:
-            raise ValueError(
-                f"Chunks of text {utterance.index} are out of order: expected chunk "
-                f"{expected_chunk_index}, got chunk {utterance.chunk_index}."
-            )
-        pending.append(utterance)
-        if utterance.is_last_chunk:
-            yield combine(pending)
-            pending = []
-    if pending:
-        raise ValueError(
-            f"Text {pending[0].index} is missing its last chunk: the input ended "
-            f"after its chunk {pending[-1].chunk_index}."
         )
 
 
